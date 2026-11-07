@@ -174,6 +174,17 @@ Human-readable progress logs go to stderr. By default, the solver prints high-le
 
 `--post-process-score` selects lexicographic score metrics. Separate metrics in one phase with commas and phases with semicolons. Prefix a metric with `-` for descending order. Supported metrics are `program-length`, `output-depth`, `max-output-depth`, `sum-output-depth`, `total-node-depth`, `total-tree-size`, `operator-cost`, `xor-count`, `output-cone-size`, `max-output-cone-size`, `sum-output-cone-size`, `fanout`, `max-fanout`, `sum-fanout`, `one-fanout-count`, `independent-pairs`, `entropy`, and `random`. The C++ `random` metric is deterministic for a fixed `--seed`.
 
+## Generate C++ Rules
+
+`sat_synth_codegen` verifies an existing program against a supported cellular automaton dataset and emits an inlinable C++/CUDA header operating on whole bit planes:
+
+```bash
+cmake --build --preset release --target sat_synth_codegen
+build/release/sat_synth_codegen --dataset gol --program path/to/program.txt --name candidate --output candidate.hpp
+```
+
+The generator supports Life/GoL, Maze, Brian, Fire, Wire, Excitable, and Cyclic, including their compressed dataset variants. Use `--states N` for parameterized Excitable or Cyclic programs. Verification uses all materialized examples or the symbolic verifier for larger quantified domains. The output preserves AND/XOR/OR gates and can be evaluated on 32- or 64-bit words; the constant `1` means an all-ones word.
+
 ## Test
 
 ```bash

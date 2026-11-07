@@ -253,6 +253,9 @@ void emit_program(std::ostream &out, const Program &program, int num_inputs) {
 }
 
 Program parse_program(std::istream &in, int num_inputs, int num_outputs) {
+    if (num_inputs < 0 || num_outputs < 0) {
+        throw std::runtime_error("Program input and output counts must be non-negative");
+    }
     Program program;
     program.outputs.assign(static_cast<std::size_t>(num_outputs), -1);
     std::string raw_line;
@@ -266,11 +269,14 @@ Program parse_program(std::istream &in, int num_inputs, int num_outputs) {
         const std::string_view lhs = trim_view(line.substr(0, colon));
         const std::string_view rhs = trim_view(line.substr(colon + 1));
         if (lhs.starts_with("T")) {
+            if (lhs != "T" + std::to_string(program.instrs.size())) {
+                throw std::runtime_error("Instructions must be numbered consecutively: " + std::string(lhs));
+            }
             const auto lparen = rhs.find('(');
             const auto comma = rhs.find(',', lparen);
             const auto rparen = rhs.rfind(')');
             if (lparen == std::string_view::npos || comma == std::string_view::npos ||
-                rparen == std::string_view::npos || rparen <= comma) {
+                rparen == std::string_view::npos || rparen <= comma || rparen + 1 != rhs.size()) {
                 throw std::runtime_error("Invalid instruction syntax: " + std::string(line));
             }
             const std::string_view op_name = trim_view(rhs.substr(0, lparen));
@@ -278,8 +284,8 @@ Program parse_program(std::istream &in, int num_inputs, int num_outputs) {
             const std::string_view right_tok = trim_view(rhs.substr(comma + 1, rparen - comma - 1));
             program.instrs.push_back({
                 .op = op_code_by_label(std::string(op_name)),
-                .s1 = parse_source(left_tok, num_inputs),
-                .s2 = parse_source(right_tok, num_inputs),
+                .s1 = parse_source(left_tok, num_inputs, static_cast<int>(program.instrs.size())),
+                .s2 = parse_source(right_tok, num_inputs, static_cast<int>(program.instrs.size())),
             });
         } else if (lhs.starts_with("OUT")) {
             const std::string sub(lhs.substr(3));
@@ -293,7 +299,11 @@ Program parse_program(std::istream &in, int num_inputs, int num_outputs) {
             if (parsed != sub.size() || out_idx < 0 || out_idx >= num_outputs) {
                 throw std::runtime_error("Output index out of range: " + std::string(lhs));
             }
-            program.outputs[static_cast<std::size_t>(out_idx)] = parse_source(rhs, num_inputs);
+            auto &output = program.outputs[static_cast<std::size_t>(out_idx)];
+            if (output >= 0) {
+                throw std::runtime_error("Duplicate output: " + std::string(lhs));
+            }
+            output = parse_source(rhs, num_inputs, static_cast<int>(program.instrs.size()));
         } else {
             throw std::runtime_error("Unexpected program line prefix: " + std::string(line));
         }
@@ -309,6 +319,63 @@ Program parse_program(std::istream &in, int num_inputs, int num_outputs) {
 Program parse_program(std::string_view text, int num_inputs, int num_outputs) {
     std::istringstream stream{std::string(text)};
     return parse_program(stream, num_inputs, num_outputs);
+}
+
+void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs, std::string_view identifier) {
+    if (num_inputs < 0 || identifier.empty()) {
+        throw std::runtime_error("Invalid program input count or C++ identifier");
+    }
+    for (const char character : identifier) {
+        if (!((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+              (character >= '0' && character <= '9') || character == '_')) {
+            throw std::runtime_error("Invalid C++ identifier: " + std::string(identifier));
+        }
+    }
+
+    const auto source_expression = [num_inputs](int source) {
+        if (source == kSourceConstantOne) return std::string("static_cast<Word>(~Word{0})");
+        if (source <= num_inputs) return "inputs[" + std::to_string(source - 1) + "]";
+        return "T" + std::to_string(temp_index_from_source(source, num_inputs));
+    };
+    const auto valid_source = [num_inputs](int source, std::size_t instruction_count) {
+        return source >= 0 && static_cast<std::size_t>(source) <
+                                  static_cast<std::size_t>(num_inputs) + 1 + instruction_count;
+    };
+    for (std::size_t index = 0; index < program.instrs.size(); ++index) {
+        const Instruction &instruction = program.instrs[index];
+        if (!known_op(instruction.op) || !valid_source(instruction.s1, index) ||
+            !valid_source(instruction.s2, index)) {
+            throw std::runtime_error("Invalid instruction T" + std::to_string(index));
+        }
+    }
+    for (const int output : program.outputs) {
+        if (!valid_source(output, program.instrs.size())) {
+            throw std::runtime_error("Invalid program output source");
+        }
+    }
+
+    out << "#pragma once\n\n"
+           "#ifdef __CUDACC__\n"
+           "#define SAT_SYNTH_GENERATED_FN __host__ __device__ __forceinline__\n"
+           "#else\n"
+           "#define SAT_SYNTH_GENERATED_FN inline\n"
+           "#endif\n\n"
+           "namespace stencil_generated {\n"
+        << "struct Rule_" << identifier << " {\n"
+        << "    static constexpr int input_count = " << num_inputs << ";\n"
+        << "    static constexpr int output_count = " << program.outputs.size() << ";\n"
+           "    template <typename Word>\n"
+           "    static SAT_SYNTH_GENERATED_FN void evaluate(const Word *inputs, Word *outputs) {\n";
+    for (std::size_t index = 0; index < program.instrs.size(); ++index) {
+        const Instruction &instruction = program.instrs[index];
+        const char *operation = instruction.op == kOpAnd ? "&" : instruction.op == kOpXor ? "^" : "|";
+        out << "        [[maybe_unused]] const Word T" << index << " = " << source_expression(instruction.s1) << " "
+            << operation << " " << source_expression(instruction.s2) << ";\n";
+    }
+    for (std::size_t index = 0; index < program.outputs.size(); ++index) {
+        out << "        outputs[" << index << "] = " << source_expression(program.outputs[index]) << ";\n";
+    }
+    out << "    }\n};\n}  // namespace stencil_generated\n\n#undef SAT_SYNTH_GENERATED_FN\n";
 }
 
 void emit_program_blif(std::ostream &out, const Program &program, int num_inputs) {

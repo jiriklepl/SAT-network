@@ -44,6 +44,35 @@ TEST_CASE("program source formatting and text emission match Python format") {
     REQUIRE(parsed.outputs == std::vector<int>{3});
 }
 
+TEST_CASE("program parsing rejects invalid straight-line programs") {
+    REQUIRE_THROWS(parse_program("T1: XOR(I0, I0)\nOUT0: T0\n", 1, 1));
+    REQUIRE_THROWS(parse_program("T0: XOR(I0, T0)\nOUT0: T0\n", 1, 1));
+    REQUIRE_THROWS(parse_program("T0: XOR(I0, T1)\nOUT0: T0\n", 1, 1));
+    REQUIRE_THROWS(parse_program("T0: XOR(I0, I0) trailing\nOUT0: T0\n", 1, 1));
+    REQUIRE_THROWS(parse_program("OUT0: T0\n", 1, 1));
+    REQUIRE_THROWS(parse_program("OUT0: I0\nOUT0: 1\n", 1, 1));
+    REQUIRE_THROWS(parse_program("T0: XOR(I0, I0)\n", 1, 1));
+    REQUIRE_THROWS(parse_program("OUT0: I0\n", -1, 1));
+
+    const Program direct_outputs = parse_program("# comment\n\nOUT0: I0\nOUT1: 1\n", 1, 2);
+    REQUIRE(direct_outputs.outputs == std::vector<int>{1, 0});
+}
+
+TEST_CASE("C++ emission preserves word-parallel gates and output sources") {
+    const Program program = parse_program("T0: XOR(1, I0)\nT1: AND(T0, I1)\nOUT0: T1\nOUT1: I0\nOUT2: 1\n", 2, 3);
+    std::ostringstream emitted;
+    emit_program_cpp(emitted, program, 2, "example_1");
+    const std::string code = emitted.str();
+    REQUIRE(code.find("struct Rule_example_1") != std::string::npos);
+    REQUIRE(code.find("static_cast<Word>(~Word{0}) ^ inputs[0]") != std::string::npos);
+    REQUIRE(code.find("T1 = T0 & inputs[1]") != std::string::npos);
+    REQUIRE(code.find("outputs[0] = T1") != std::string::npos);
+    REQUIRE(code.find("outputs[1] = inputs[0]") != std::string::npos);
+    REQUIRE(code.find("outputs[2] = static_cast<Word>(~Word{0})") != std::string::npos);
+    REQUIRE_THROWS(emit_program_cpp(emitted, program, 2, "invalid-name"));
+    REQUIRE_THROWS(emit_program_cpp(emitted, Program{{Instruction{kOpAnd, 1, 2}}, {2}}, 1, "invalid"));
+}
+
 TEST_CASE("program BLIF emission matches supported logic gates") {
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpXor, 1, 2}, Instruction{kOpOr, 3, 4}}, {5}};
     std::ostringstream emitted;

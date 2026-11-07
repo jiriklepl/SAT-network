@@ -87,6 +87,9 @@ target_link_libraries(sat_synth_core PUBLIC Boost::dynamic_bitset)
 add_executable(sat_synth_cpp cpp/sat_synth_cpp.cpp)
 target_link_libraries(sat_synth_cpp PRIVATE sat_synth_core)
 
+add_executable(sat_synth_codegen cpp/sat_synth_codegen.cpp)
+target_link_libraries(sat_synth_codegen PRIVATE sat_synth_core)
+
 include(CTest)
 if(BUILD_TESTING)
   add_executable(cpp_unit_tests cpp/tests/cpp_unit_tests.cpp)

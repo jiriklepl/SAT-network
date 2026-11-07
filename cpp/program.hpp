@@ -119,5 +119,6 @@ std::vector<std::size_t> verify_program(const Program &program, std::span<const 
 void emit_program(std::ostream &out, const Program &program, int num_inputs);
 Program parse_program(std::istream &in, int num_inputs, int num_outputs);
 Program parse_program(std::string_view text, int num_inputs, int num_outputs);
+void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs, std::string_view identifier);
 void emit_program_blif(std::ostream &out, const Program &program, int num_inputs);
 void export_spec_blif(std::ostream &out, std::span<const Example> examples, int num_inputs, int num_outputs);
