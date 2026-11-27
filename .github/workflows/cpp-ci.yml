@@ -16,14 +16,20 @@ jobs:
   build-and-test:
     strategy:
       matrix:
-        compiler: [g++-15, clang++-22]
         include:
-          - compiler: g++-15
-            name: "GCC 15"
+          - name: "GCC 15"
+            compiler: g++-15
             install: sudo apt-get install -y g++-15
-          - compiler: clang++-22
-            name: "Clang 22"
+            preset: debug
+          - name: "Clang 22"
+            compiler: clang++-22
             install: sudo apt-get install -y clang-22
+            preset: debug
+          - name: "GCC 15, ASan + UBSan"
+            compiler: g++-15
+            install: sudo apt-get install -y g++-15
+            preset: debug-sanitize
+    name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
 
     steps:
@@ -33,14 +39,14 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build g++ libz3-dev libboost-all-dev
+          sudo apt-get install -y cmake ninja-build libz3-dev
           ${{ matrix.install }}
 
       - name: Configure
-        run: cmake --preset debug -D CMAKE_CXX_COMPILER=${{ matrix.compiler }} -G Ninja
+        run: cmake --preset ${{ matrix.preset }} -D CMAKE_CXX_COMPILER=${{ matrix.compiler }} -G Ninja
 
       - name: Build
-        run: cmake --build --preset debug -j2
+        run: cmake --build --preset ${{ matrix.preset }} -j2
 
       - name: Test
-        run: ctest --test-dir build/debug --output-on-failure
+        run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure

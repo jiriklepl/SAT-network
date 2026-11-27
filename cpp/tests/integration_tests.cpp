@@ -415,7 +415,7 @@ TEST_CASE("CLI dataset listing, dumping, and validation") {
     REQUIRE(list_res.stdout_text.contains("gol\n"));
     REQUIRE(list_res.stdout_text.contains("traffic\n"));
 
-    for (const std::string &name : {"adder", "gol", "gol1", "gol2", "sloppy-adder", "sloppy-adder3", "life-compressed",
+    for (const char *name : {"adder", "gol", "gol1", "gol2", "sloppy-adder", "sloppy-adder3", "life-compressed",
                                     "maze-compressed", "brian-compressed", "fire-compressed", "wire-compressed",
                                     "excitable-compressed", "cyclic-compressed", "critters", "traffic"}) {
         const CliRunResult dump_res = invoke_cli_args({"--dataset", name, "--dump-dataset"});
