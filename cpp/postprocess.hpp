@@ -10,6 +10,7 @@
 
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 class SymbolicVerifier;
@@ -58,8 +59,15 @@ struct PostProcessOptions {
     SymbolicVerifier *verifier = nullptr;
 };
 
-PostProcessScoreMetric post_process_score_metric_by_name(const std::string &name);
-std::string post_process_score_metric_name(PostProcessScoreMetric metric);
+struct PostProcessScoreMetricInfo {
+    PostProcessScoreMetric metric;
+    std::string_view name;
+};
+
+// Every supported score metric with its command-line name.
+std::span<const PostProcessScoreMetricInfo> post_process_score_metrics();
+PostProcessScoreMetric post_process_score_metric_by_name(std::string_view name);
+std::string_view post_process_score_metric_name(PostProcessScoreMetric metric);
 
 Program canonicalize_program(const Program &program, int num_inputs);
 Program post_process_program(const Program &program, std::span<const Example> examples, int num_inputs, int num_outputs,

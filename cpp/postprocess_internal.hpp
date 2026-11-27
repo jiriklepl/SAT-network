@@ -18,9 +18,10 @@
 #include <string>
 #include <vector>
 
+// Lexicographic score of a program within one score phase; smaller is better.
 struct ProgramScore {
-    std::vector<double> parts;
-    std::vector<int> outputs;
+    std::vector<std::vector<double>> parts;  // one value per metric of the phase; profile metrics have several components
+    std::vector<int> outputs;                // deterministic tie-breakers
     std::vector<int> instr_key;
 };
 
@@ -67,7 +68,6 @@ std::string program_key(const Program &program);
 std::optional<std::string> validate_program_invariants(const Program &program, int num_inputs, int num_outputs);
 void require_valid_program(const Program &program, int num_inputs, int num_outputs, const std::string &context);
 
-std::vector<std::set<int>> build_users(const Program &program, int num_inputs);
 Program materialize_dag(const std::map<int, Instruction> &nodes, std::span<const int> outputs, int num_inputs);
 Program prune_dead_nodes(const Program &program, int num_inputs);
 ProgramScore score_program(const Program &program, int num_inputs, const PackedExamples &packed,

@@ -1,5 +1,6 @@
 #include "postprocess_internal.hpp"
 
+#include "analysis.hpp"
 #include "datasets.hpp"
 #include "encoding.hpp"
 #include "mask.hpp"
@@ -22,13 +23,13 @@
 
 namespace {
 
-bool outputs_limited_to_selected(int source, const std::set<int> &selected, const std::vector<std::set<int>> &users) {
+bool outputs_limited_to_selected(int source, const std::set<int> &selected, const std::vector<std::vector<int>> &users) {
     if (source < 0 || static_cast<std::size_t>(source) >= users.size()) return true;
     return std::all_of(users[static_cast<std::size_t>(source)].begin(), users[static_cast<std::size_t>(source)].end(),
                        [&](int user) { return selected.contains(user); });
 }
 
-std::vector<int> component_outputs(const std::set<int> &nodes, const std::vector<std::set<int>> &users,
+std::vector<int> component_outputs(const std::set<int> &nodes, const std::vector<std::vector<int>> &users,
                                    const std::set<int> &output_uses) {
     std::vector<int> outputs;
     for (const int node : nodes) {
@@ -44,7 +45,7 @@ std::vector<int> component_outputs(const std::set<int> &nodes, const std::vector
 }
 
 std::set<int> closed_dependency_closure(int root, const Program &program, int num_inputs,
-                                        const std::vector<std::set<int>> &users) {
+                                        const std::vector<std::vector<int>> &users) {
     std::set<int> closure;
     std::set<int> selected{root};
     std::set<int> pending;
@@ -84,7 +85,7 @@ std::set<int> closed_dependency_closure(int root, const Program &program, int nu
 
 std::vector<std::vector<int>> closed_rooted_subcomponents(int root, const std::set<int> &closure,
                                                           const Program &program, int num_inputs,
-                                                          const std::vector<std::set<int>> &users, std::size_t size) {
+                                                          const std::vector<std::vector<int>> &users, std::size_t size) {
     std::set<std::vector<int>> result;
     std::vector<std::set<int>> stack{{root}};
     std::set<std::set<int>> seen;
@@ -190,7 +191,7 @@ std::vector<Program> generate_resynthesis_candidates(const Program &base, Verifi
     PackedMask all_mask = all_ones(oracle.packed().width);
     std::vector<PackedMask> values = evaluate_all_sources(base, oracle.packed().input_masks, all_mask);
 
-    const std::vector<std::set<int>> users = build_users(base, num_inputs);
+    const std::vector<std::vector<int>> users = source_users(base, num_inputs);
     const std::set<int> output_uses(base.outputs.begin(), base.outputs.end());
     std::set<std::pair<std::vector<int>, std::vector<int>>> seen_windows;
     std::vector<std::pair<std::vector<int>, std::vector<int>>> windows;

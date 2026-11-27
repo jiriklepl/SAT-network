@@ -62,6 +62,7 @@ if(SAT_SYNTH_ENABLE_SANITIZERS)
 endif()
 
 add_library(sat_synth_core
+  cpp/analysis.cpp
   cpp/assumptions.cpp
   cpp/cli.cpp
   cpp/config.cpp
@@ -73,6 +74,7 @@ add_library(sat_synth_core
   cpp/postprocess_common.cpp
   cpp/postprocess_mask.cpp
   cpp/postprocess_resynthesis.cpp
+  cpp/postprocess_score.cpp
   cpp/program.cpp
   cpp/solver.cpp
   cpp/symbolic_verifier.cpp
@@ -94,6 +96,7 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(cpp_unit_tests cpp/tests/cpp_unit_tests.cpp)
   target_sources(cpp_unit_tests PRIVATE
+    cpp/tests/analysis_tests.cpp
     cpp/tests/assumptions_tests.cpp
     cpp/tests/cli_tests.cpp
     cpp/tests/config_tests.cpp

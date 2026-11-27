@@ -151,26 +151,74 @@ TEST_CASE("post-process score metrics compute expected structural values") {
         {.metric = PostProcessScoreMetric::IndependentPairs, .descending = false},
         {.metric = PostProcessScoreMetric::Entropy, .descending = false},
     };
-    ProgramScore score = score_program(program, 2, packed, phase, 0);
-    REQUIRE(score.parts.size() == 18);
-    REQUIRE(score.parts[0] == 2.0);
-    REQUIRE(score.parts[1] == 2.0);
-    REQUIRE(score.parts[2] == 2.0);
-    REQUIRE(score.parts[3] == 2.0);
-    REQUIRE(score.parts[4] == 3.0);
-    REQUIRE(score.parts[5] == 3.0);
-    REQUIRE(score.parts[6] == 3.0);
-    REQUIRE(score.parts[7] == 1.0);
-    REQUIRE(score.parts[8] == 2.0);
-    REQUIRE(score.parts[9] == 2.0);
-    REQUIRE(score.parts[10] == 2.0);
-    REQUIRE(score.parts[11] == 1.0);
-    REQUIRE(score.parts[12] == 1.0);
-    REQUIRE(score.parts[13] == 1.0);
-    REQUIRE(score.parts[14] == 2.0);
-    REQUIRE(score.parts[15] == 2.0);
-    REQUIRE(score.parts[16] == 0.0);
-    REQUIRE(std::abs(score.parts[17] - 0.811278) < 0.0001);
+    const ProgramScore score = score_program(program, 2, packed, phase, 0);
+    REQUIRE(score.parts.size() == phase.size());
+    const auto scalar = [&](std::size_t idx) {
+        REQUIRE(score.parts[idx].size() == 1);
+        return score.parts[idx].front();
+    };
+    REQUIRE(scalar(0) == 2.0);                               // program-length
+    REQUIRE(score.parts[1] == std::vector<double>{2.0});     // output-depth
+    REQUIRE(scalar(2) == 2.0);                               // max-output-depth
+    REQUIRE(scalar(3) == 2.0);                               // sum-output-depth
+    REQUIRE(scalar(4) == 3.0);                               // total-node-depth
+    REQUIRE(scalar(5) == 3.0);                               // total-tree-size
+    REQUIRE(scalar(6) == 3.0);                               // operator-cost
+    REQUIRE(scalar(7) == 1.0);                               // xor-count
+    REQUIRE(score.parts[8] == std::vector<double>{2.0});     // output-cone-size
+    REQUIRE(scalar(9) == 2.0);                               // max-output-cone-size
+    REQUIRE(scalar(10) == 2.0);                              // sum-output-cone-size
+    REQUIRE(score.parts[11] == std::vector<double>{1.0, 1.0});  // fanout
+    REQUIRE(scalar(12) == 1.0);                              // max-fanout
+    REQUIRE(scalar(13) == 2.0);                              // sum-fanout
+    REQUIRE(scalar(14) == 2.0);                              // one-fanout-count
+    REQUIRE(scalar(15) == 0.0);                              // independent-pairs
+    REQUIRE(std::abs(scalar(16) - 0.811278) < 0.0001);       // entropy
+}
+
+TEST_CASE("post-process score metric table round-trips every metric name") {
+    REQUIRE(post_process_score_metrics().size() == 18);
+    for (const PostProcessScoreMetricInfo &info : post_process_score_metrics()) {
+        REQUIRE(post_process_score_metric_by_name(info.name) == info.metric);
+        REQUIRE(post_process_score_metric_name(info.metric) == info.name);
+    }
+    REQUIRE_THROWS_AS(post_process_score_metric_by_name("not-a-metric"), std::runtime_error);
+}
+
+TEST_CASE("post-process score keeps profile metrics from shifting later metrics") {
+    const std::vector<Example> examples = identity_examples();
+    const PackedExamples packed = pack_examples(examples, 1, 1);
+    // The longer program has the smaller fanout profile, so it must win before program-length is consulted.
+    const Program short_program{{Instruction{kOpAnd, 1, 1}, Instruction{kOpAnd, 2, 2}}, {3}};
+    const Program long_program{
+        {Instruction{kOpAnd, kSourceConstantOne, 1}, Instruction{kOpAnd, kSourceConstantOne, 2},
+         Instruction{kOpAnd, kSourceConstantOne, 3}},
+        {4},
+    };
+    const PostProcessScorePhase phase{
+        {.metric = PostProcessScoreMetric::Fanout, .descending = false},
+        {.metric = PostProcessScoreMetric::ProgramLength, .descending = false},
+    };
+    const ProgramScore short_score = score_program(short_program, 1, packed, phase, 0);
+    const ProgramScore long_score = score_program(long_program, 1, packed, phase, 0);
+    REQUIRE(short_score.parts[0] == std::vector<double>{2.0, 1.0});
+    REQUIRE(long_score.parts[0] == std::vector<double>{1.0, 1.0, 1.0});
+    REQUIRE(long_score < short_score);
+    REQUIRE(short_score.parts[1] == std::vector<double>{2.0});
+    REQUIRE(long_score.parts[1] == std::vector<double>{3.0});
+}
+
+TEST_CASE("post-process score fanout profile is independent of instruction order") {
+    const std::vector<Example> examples = xor_examples();
+    const PackedExamples packed = pack_examples(examples, 2, 1);
+    // The same DAG with its two independent leading instructions swapped.
+    const Program first{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 1, 2}, Instruction{kOpXor, 3, 3},
+                         Instruction{kOpXor, 4, 5}}, {6}};
+    const Program second{{Instruction{kOpOr, 1, 2}, Instruction{kOpAnd, 1, 2}, Instruction{kOpXor, 4, 4},
+                          Instruction{kOpXor, 3, 5}}, {6}};
+    const PostProcessScorePhase phase{{.metric = PostProcessScoreMetric::Fanout, .descending = false}};
+    REQUIRE(score_program(first, 2, packed, phase, 0).parts == score_program(second, 2, packed, phase, 0).parts);
+    REQUIRE(score_program(first, 2, packed, phase, 0).parts[0] == std::vector<double>{2.0, 1.0, 1.0, 1.0});
 }
 
 TEST_CASE("post-process score counts independent instruction pairs accurately") {
@@ -190,8 +238,7 @@ TEST_CASE("post-process score counts independent instruction pairs accurately") 
     const PackedExamples packed = pack_examples(examples, 2, 1);
     const PostProcessScorePhase phase{{PostProcessScoreMetric::IndependentPairs, false}};
     ProgramScore score = score_program(prog, 2, packed, phase, 0);
-    REQUIRE(score.parts.size() == 1);
-    REQUIRE(score.parts[0] == 2.0);
+    REQUIRE(score.parts == std::vector<std::vector<double>>{{2.0}});
 }
 
 TEST_CASE("post-process score descending metrics reverse ordering") {

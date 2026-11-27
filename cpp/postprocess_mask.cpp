@@ -1,5 +1,6 @@
 #include "postprocess_internal.hpp"
 
+#include "analysis.hpp"
 #include "datasets.hpp"
 #include "mask.hpp"
 #include "program.hpp"
@@ -267,7 +268,7 @@ std::vector<Program> generate_mask_simplification_candidates(const Program &base
         }
     }
 
-    const std::vector<std::set<int>> users = build_users(base, num_inputs);
+    const std::vector<std::vector<int>> users = source_users(base, num_inputs);
     const std::set<int> outputs = output_sources(base);
 
     for (std::size_t instr_idx = 0; instr_idx < base.instrs.size() && !mask_done(); ++instr_idx) {
