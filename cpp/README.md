@@ -234,6 +234,17 @@ Resynthesis specifies a window by a truth table over the distinct input patterns
 
 Ties between equally scored programs are broken deterministically by the canonical program text.
 
+With the default options `--seed` rarely changes the result: it only orders the replacement alternatives, which matters once `--post-process-replace-patience` truncates them, and samples the basis of symbolically solved datasets. To reach other local optima, add `random` as the last metric and keep the smallest program of several seeds:
+
+```bash
+for seed in 0 1 2 3 4 5 6 7; do
+  ./build/release/sat_synth_cpp --dataset maze --instructions 62 --assume maze.assume \
+    --post-process --post-process-score program-length,random --seed "$seed" --quiet > "maze.$seed.txt"
+done
+```
+
+One such run costs about as much as a default run.
+
 ## Generate C++ Rules
 
 `sat_synth_codegen` verifies an existing program against a supported cellular automaton dataset and emits an inlinable C++/CUDA header operating on whole bit planes:
