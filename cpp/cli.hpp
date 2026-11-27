@@ -39,6 +39,7 @@ struct CliOptions {
     bool post_process = false;
     std::size_t post_process_beam_width = 1;
     std::size_t post_process_beam_rounds = 0;
+    std::size_t post_process_plateau_rounds = 32;
     std::size_t post_process_beam_candidates = 0;
     std::vector<PostProcessScorePhase> post_process_score_phases = {
         {{.metric = PostProcessScoreMetric::ProgramLength, .descending = false}}};

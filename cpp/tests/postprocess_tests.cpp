@@ -78,12 +78,14 @@ std::vector<Example> all_examples(int num_inputs, bool (*output_fn)(const std::v
 
 // Runs single generators on a base program, the way the beam search does for each of its states.
 struct GeneratorHarness {
+    int num_inputs;
+    int num_outputs;
     std::vector<Example> examples;
-    int num_inputs = 0;
-    int num_outputs = 0;
     PostProcessOptions options = enabled_options();
     ProfileData profile;
     ResynthesisCache resynthesis_cache;
+
+    GeneratorHarness(int inputs, int outputs) : num_inputs(inputs), num_outputs(outputs) {}
 
     std::vector<Program> run(PostProcessGenerator id, void (*generate)(GeneratorContext &, GeneratorRun &),
                              const Program &program) {
@@ -700,7 +702,7 @@ TEST_CASE("substitution generator merges sources that only differ where they are
         {Instruction{kOpXor, kSourceConstantOne, 2}, Instruction{kOpXor, 1, 2}, Instruction{kOpAnd, 1, 4}},
         {5, 3},
     };
-    GeneratorHarness harness{.examples = {}, .num_inputs = 2, .num_outputs = 2};
+    GeneratorHarness harness(2, 2);
     harness.examples = {
         {{false, false}, {false, true}},
         {{true, false}, {true, true}},
@@ -720,7 +722,7 @@ TEST_CASE("substitution generator can keep the later of two equivalent sources")
         {Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 1, 2}, Instruction{kOpXor, 1, 2}, Instruction{kOpXor, 3, 4}},
         {6, 5},
     };
-    GeneratorHarness harness{.examples = {}, .num_inputs = 2, .num_outputs = 2};
+    GeneratorHarness harness(2, 2);
     harness.examples = {
         {{false, false}, {false, false}},
         {{true, false}, {true, true}},
@@ -735,7 +737,7 @@ TEST_CASE("substitution generator can keep the later of two equivalent sources")
 TEST_CASE("replacement generator accepts gates that differ only where the instruction is unobservable") {
     // OUT = AND(I0, XOR(I0, I1)): while I0 is true the XOR equals NOT I1.
     const Program program{{Instruction{kOpXor, 1, 2}, Instruction{kOpAnd, 1, 3}}, {4}};
-    GeneratorHarness harness{.examples = {}, .num_inputs = 2, .num_outputs = 1};
+    GeneratorHarness harness(2, 1);
     harness.examples = {
         {{false, false}, {false}},
         {{true, false}, {true}},
@@ -755,7 +757,7 @@ TEST_CASE("replacement generator accepts gates that differ only where the instru
 TEST_CASE("replacement generator spells constant false as XOR of the constant with itself") {
     // The AND is false on every example, and no existing source is.
     const Program program{{Instruction{kOpXor, kSourceConstantOne, 1}, Instruction{kOpAnd, 1, 2}}, {3}};
-    GeneratorHarness harness{.examples = {}, .num_inputs = 1, .num_outputs = 1};
+    GeneratorHarness harness(1, 1);
     harness.examples = {{{false}, {false}}, {{true}, {false}}};
     harness.options.replace_patience = 0;
     const std::vector<Program> candidates =
@@ -771,7 +773,7 @@ TEST_CASE("resynthesis generator exploits observability don't-cares of single-ou
          Instruction{kOpAnd, 2, 6}},
         {7},
     };
-    GeneratorHarness harness{.examples = {}, .num_inputs = 3, .num_outputs = 1};
+    GeneratorHarness harness(3, 1);
     harness.examples = all_examples(
         3, [](const std::vector<int> &inputs) { return inputs[0] != 0 && inputs[1] != 0 && inputs[2] != 0; });
     harness.options.resynthesis_maxnodes = 3;
@@ -784,7 +786,7 @@ TEST_CASE("resynthesis generator exploits observability don't-cares of single-ou
 TEST_CASE("resynthesis generator exploits input patterns that never occur") {
     // The two-gate window OR(AND(I0, I1), I2) has three essential inputs in general, but here I0 always equals I1.
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 3, 4}}, {5}};
-    GeneratorHarness harness{.examples = {}, .num_inputs = 3, .num_outputs = 1};
+    GeneratorHarness harness(3, 1);
     harness.examples = {
         {{false, false, false}, {false}},
         {{false, false, true}, {true}},
@@ -801,7 +803,7 @@ TEST_CASE("resynthesis generator exploits input patterns that never occur") {
 TEST_CASE("resynthesis generator prunes windows by the gate-count lower bound without a solver query") {
     // AND(AND(I0, I1), I2) depends on three inputs, so it cannot shrink to one gate.
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpAnd, 3, 4}}, {5}};
-    GeneratorHarness harness{.examples = {}, .num_inputs = 3, .num_outputs = 1};
+    GeneratorHarness harness(3, 1);
     harness.examples = all_examples(
         3, [](const std::vector<int> &inputs) { return inputs[0] != 0 && inputs[1] != 0 && inputs[2] != 0; });
     harness.options.resynthesis_maxnodes = 2;
@@ -814,7 +816,7 @@ TEST_CASE("resynthesis generator prunes windows by the gate-count lower bound wi
 TEST_CASE("resynthesis generator caches window functions across base programs") {
     // XNOR needs two gates: the bound allows one, the solver refutes it, and the refutation is remembered.
     const Program program{{Instruction{kOpXor, 1, 2}, Instruction{kOpXor, kSourceConstantOne, 3}}, {4}};
-    GeneratorHarness harness{.examples = {}, .num_inputs = 2, .num_outputs = 1};
+    GeneratorHarness harness(2, 1);
     harness.examples =
         all_examples(2, [](const std::vector<int> &inputs) { return (inputs[0] != 0) == (inputs[1] != 0); });
     harness.options.resynthesis_maxnodes = 2;
@@ -832,7 +834,7 @@ TEST_CASE("resynthesis generator caches window functions across base programs") 
 TEST_CASE("generators respect the candidate cap") {
     // Few examples leave many output-preserving alternatives for both instructions.
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 4, 3}}, {5}};
-    GeneratorHarness harness{.examples = {}, .num_inputs = 3, .num_outputs = 1};
+    GeneratorHarness harness(3, 1);
     harness.examples = {
         {{false, false, false}, {false}},
         {{true, true, false}, {true}},
@@ -845,4 +847,33 @@ TEST_CASE("generators respect the candidate cap") {
     REQUIRE(uncapped > 2);
     harness.options.beam_candidates = 2;
     REQUIRE(harness.run(PostProcessGenerator::Replacement, generate_replacement_candidates, program).size() == 2);
+}
+
+TEST_CASE("post-process plateau rounds bound consecutive sideways steps") {
+    // On these rows the output has several one-gate implementations (XOR(I0, I1), AND(I2, I3), OR(I4, I5), ...)
+    // and none with zero gates, so every step is sideways.
+    const std::vector<Example> examples = {
+        {{false, false, false, true, false, false}, {false}},
+        {{true, false, true, true, true, false}, {true}},
+        {{false, true, true, true, false, true}, {true}},
+        {{true, true, true, false, false, false}, {false}},
+    };
+    const Program program{{Instruction{kOpXor, 1, 2}}, {7}};
+    const auto sideways_steps = [&](std::size_t plateau_rounds, std::size_t beam_rounds) {
+        PostProcessOptions options = enabled_options();
+        options.plateau_rounds = plateau_rounds;
+        options.beam_rounds = beam_rounds;
+        options.replace_patience = 0;
+        ProfileData profile;
+        const Program result = post_process_program(program, examples, 6, 1, options, &profile);
+        REQUIRE(result.instrs.size() == 1);
+        require_equivalent(result, examples, 6, 1);
+        return profile.post_processing_candidates_verified;
+    };
+    REQUIRE(sideways_steps(1, 0) == 1);
+    REQUIRE(sideways_steps(2, 0) == 2);
+    const std::size_t exhaustive = sideways_steps(0, 0);
+    REQUIRE(exhaustive >= 3);
+    REQUIRE(sideways_steps(0, 2) == 2);
+    REQUIRE(sideways_steps(100, 0) == exhaustive);
 }

@@ -12,7 +12,6 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
-#include <limits>
 #include <set>
 #include <span>
 #include <sstream>
@@ -145,29 +144,38 @@ struct Search {
     }
 
     // Beam search that minimizes the phase's score, starting from `start`.
+    //
+    // The beam always moves on to its best unvisited neighbors, also when they score no better than the best
+    // program found so far. For the default score that is a sideways step (no rewrite makes a program longer)
+    // onto programs with other neighbors, which is what leads out of local optima; `plateau_rounds` bounds how
+    // many rounds in a row may pass without progress.
     Program run_phase(const Program &start, const PostProcessScorePhase &phase) {
         Program best = start;
         std::vector<Program> beam{start};
         std::set<std::string> visited{program_key(start)};
-        const std::size_t max_rounds =
-            options.beam_rounds == 0 ? std::numeric_limits<std::size_t>::max() : options.beam_rounds;
+        std::size_t stale_rounds = 0;
 
-        for (std::size_t round = 1; round <= max_rounds; ++round) {
+        for (std::size_t round = 1; options.beam_rounds == 0 || round <= options.beam_rounds; ++round) {
             log(options, 3,
                 "Post-process round " + std::to_string(round) + " starting with beam size " +
                     std::to_string(beam.size()));
             beam = advance(beam, phase, visited);
             if (beam.empty()) break;
 
-            // Scores are compared afresh: simulation-based metrics move when the basis grows.
-            const bool improved = score(beam.front(), phase) < score(best, phase);
+            // Scores are computed afresh: simulation-based metrics move when the basis grows. Only the metrics
+            // count as progress; the tie-breakers merely pick a deterministic representative among equals.
+            const ProgramScore candidate_score = score(beam.front(), phase);
+            const ProgramScore best_score = score(best, phase);
+            const bool improved = candidate_score.parts < best_score.parts;
+            if (candidate_score < best_score) best = beam.front();
             if (improved) {
-                best = beam.front();
+                stale_rounds = 0;
                 log(options, 2,
                     "Post-process round " + std::to_string(round) + " improved to " +
                         std::to_string(best.instrs.size()) + " instructions");
+            } else if (++stale_rounds == options.plateau_rounds) {
+                break;
             }
-            if (options.beam_rounds == 0 && !improved) break;
         }
         return score(best, phase) < score(start, phase) ? best : start;
     }

@@ -75,14 +75,15 @@ cxxopts::Options make_options() {
         ("make-dimacs", "Output the problem in DIMACS CNF format and exit")
         ("make-blif", "Output the problem specification in BLIF format and exit")
         ("output-blif", "Output the found program in BLIF format")
-        ("post-process", "Run mask-only post-processing on the solved program")
+        ("post-process", "Shorten the solved program by local search")
         ("post-process-beam-width", "Maximum post-processing beam width", cxxopts::value<int>()->default_value("1"))
-        ("post-process-beam-rounds", "Post-processing beam rounds; 0 means until no improvement", cxxopts::value<int>()->default_value("0"))
-        ("post-process-beam-candidates", "Maximum neighbor candidates per beam state; 0 means unlimited", cxxopts::value<int>()->default_value("0"))
+        ("post-process-beam-rounds", "Maximum post-processing rounds per score phase; 0 means unlimited", cxxopts::value<int>()->default_value("0"))
+        ("post-process-plateau-rounds", "Consecutive rounds without improvement before a score phase stops; 0 means unlimited", cxxopts::value<int>()->default_value("32"))
+        ("post-process-beam-candidates", "Maximum candidates per generator and beam state; 0 means unlimited", cxxopts::value<int>()->default_value("0"))
         ("post-process-score", "Comma-separated post-processing score metrics; use ; for phases and -metric for descending", cxxopts::value<std::string>()->default_value("program-length"))
-        ("post-process-replace-patience", "Accepted replacement-search candidates per instruction; 0 means unlimited", cxxopts::value<int>()->default_value("50"))
+        ("post-process-replace-patience", "Replacement candidates per instruction; 0 means unlimited", cxxopts::value<int>()->default_value("50"))
         ("post-process-resynthesis-maxnodes", "Maximum local SAT resynthesis window size", cxxopts::value<int>()->default_value("5"))
-        ("post-process-resynthesis-patience", "Maximum SAT resynthesis results per beam state; 0 means unlimited", cxxopts::value<int>()->default_value("1"))
+        ("post-process-resynthesis-patience", "Maximum resynthesized windows per beam state; 0 means unlimited", cxxopts::value<int>()->default_value("1"))
         ("generator-timeout", "Maximum seconds spent in each post-process candidate generator; 0 means unlimited", cxxopts::value<double>()->default_value("0"))
         ("instructions", "Override number of SSA instructions", cxxopts::value<int>())
         ("solver", "Solver to use: z3, simple-tactic, ctx-simplify-tactic", cxxopts::value<std::string>()->default_value("simple-tactic"))
@@ -149,6 +150,7 @@ SolveOptions make_solve_options(const CliOptions &cli, const Logger &logger) {
                 .enabled = cli.post_process,
                 .beam_width = cli.post_process_beam_width,
                 .beam_rounds = cli.post_process_beam_rounds,
+                .plateau_rounds = cli.post_process_plateau_rounds,
                 .beam_candidates = cli.post_process_beam_candidates,
                 .score_phases = cli.post_process_score_phases,
                 .random_seed = cli.seed,
@@ -230,7 +232,8 @@ Assumptions load_assumptions(const CliOptions &cli, const Config &cfg, std::istr
 void print_usage(std::ostream &out) {
     const cxxopts::Options options = make_options();
     out << "Usage: sat_synth_cpp (--config PATH | --dataset NAME) [options]\n\n"
-        << "C++ v1 supports explicit examples and built-in generated datasets.\n\n"
+        << "A dataset is a built-in name (--list-datasets) or a JSON config with explicit examples or a\n"
+        << "quantified specification; see cpp/README.md.\n\n"
         << options.help();
 }
 
@@ -276,6 +279,7 @@ CliOptions parse_args(int argc, char **argv) {
     options.post_process = parsed.contains("post-process");
     const int post_process_beam_width = parsed["post-process-beam-width"].as<int>();
     const int post_process_beam_rounds = parsed["post-process-beam-rounds"].as<int>();
+    const int post_process_plateau_rounds = parsed["post-process-plateau-rounds"].as<int>();
     const int post_process_beam_candidates = parsed["post-process-beam-candidates"].as<int>();
     const std::string post_process_score = parsed["post-process-score"].as<std::string>();
     const int post_process_replace_patience = parsed["post-process-replace-patience"].as<int>();
@@ -298,6 +302,7 @@ CliOptions parse_args(int argc, char **argv) {
     if (options.cegis_counterexamples == 0) usage_error("--cegis-counterexamples must be positive");
     if (post_process_beam_width < 1) usage_error("--post-process-beam-width must be at least 1");
     if (post_process_beam_rounds < 0) usage_error("--post-process-beam-rounds must be non-negative");
+    if (post_process_plateau_rounds < 0) usage_error("--post-process-plateau-rounds must be non-negative");
     if (post_process_beam_candidates < 0) usage_error("--post-process-beam-candidates must be non-negative");
     options.post_process_score_phases = parse_post_process_score(post_process_score);
     if (post_process_replace_patience < 0) usage_error("--post-process-replace-patience must be non-negative");
@@ -306,6 +311,7 @@ CliOptions parse_args(int argc, char **argv) {
     if (generator_timeout < 0.0) usage_error("--generator-timeout must be non-negative");
     options.post_process_beam_width = static_cast<std::size_t>(post_process_beam_width);
     options.post_process_beam_rounds = static_cast<std::size_t>(post_process_beam_rounds);
+    options.post_process_plateau_rounds = static_cast<std::size_t>(post_process_plateau_rounds);
     options.post_process_beam_candidates = static_cast<std::size_t>(post_process_beam_candidates);
     options.post_process_replace_patience = static_cast<std::size_t>(post_process_replace_patience);
     options.post_process_resynthesis_maxnodes = static_cast<std::size_t>(post_process_resynthesis_maxnodes);

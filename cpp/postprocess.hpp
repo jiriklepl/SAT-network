@@ -46,8 +46,9 @@ using PostProcessScorePhase = std::vector<PostProcessScoreMetricSpec>;
 struct PostProcessOptions {
     bool enabled = false;
     std::size_t beam_width = 1;
-    std::size_t beam_rounds = 0;
-    std::size_t beam_candidates = 0;
+    std::size_t beam_rounds = 0;      // rounds per score phase; 0 means unlimited
+    std::size_t plateau_rounds = 32;  // consecutive rounds without improvement before a phase stops; 0 means unlimited
+    std::size_t beam_candidates = 0;  // candidates kept per generator and beam state; 0 means unlimited
     std::vector<PostProcessScorePhase> score_phases = {{{PostProcessScoreMetric::ProgramLength, false}}};
     unsigned random_seed = 0;
     std::size_t replace_patience = 50;

@@ -34,6 +34,8 @@ TEST_CASE("CLI parses supported solver options") {
         "3",
         "--post-process-beam-rounds",
         "4",
+        "--post-process-plateau-rounds",
+        "7",
         "--post-process-beam-candidates",
         "5",
         "--post-process-score",
@@ -67,6 +69,7 @@ TEST_CASE("CLI parses supported solver options") {
     REQUIRE(options.post_process);
     REQUIRE(options.post_process_beam_width == 3);
     REQUIRE(options.post_process_beam_rounds == 4);
+    REQUIRE(options.post_process_plateau_rounds == 7);
     REQUIRE(options.post_process_beam_candidates == 5);
     REQUIRE(options.post_process_score_phases.size() == 2);
     REQUIRE(options.post_process_score_phases[0].size() == 1);
@@ -160,6 +163,11 @@ TEST_CASE("CLI validation rejects invalid combinations and counts") {
                                                    "--post-process-resynthesis-patience", "-1"};
     REQUIRE_THROWS(parse_args(static_cast<int>(std::size(negative_resynthesis_patience)),
                               const_cast<char **>(negative_resynthesis_patience)));
+
+    const char *negative_plateau_rounds[] = {"sat_synth_cpp", "--dataset", "adder", "--post-process-plateau-rounds",
+                                             "-1"};
+    REQUIRE_THROWS(parse_args(static_cast<int>(std::size(negative_plateau_rounds)),
+                              const_cast<char **>(negative_plateau_rounds)));
 
     const char *negative_generator_timeout[] = {"sat_synth_cpp", "--dataset", "adder", "--generator-timeout", "-1"};
     REQUIRE_THROWS(parse_args(static_cast<int>(std::size(negative_generator_timeout)),
