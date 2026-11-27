@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <istream>
+#include <optional>
 #include <ostream>
 #include <span>
 #include <sstream>
@@ -120,6 +121,30 @@ int parse_source(std::string_view text, int num_inputs, std::optional<int> max_p
         return temp_source(idx, num_inputs);
     }
     throw std::runtime_error("Unknown source argument: " + std::string(tok));
+}
+
+std::optional<std::string> validate_program_invariants(const Program &program, int num_inputs, int num_outputs) {
+    if (num_inputs < 0) return "negative input count";
+    if (num_outputs < 0) return "negative output count";
+    if (program.outputs.size() != static_cast<std::size_t>(num_outputs)) return "wrong output count";
+    for (std::size_t instr_idx = 0; instr_idx < program.instrs.size(); ++instr_idx) {
+        const Instruction &instr = program.instrs[instr_idx];
+        const int max_source = temp_source(static_cast<int>(instr_idx), num_inputs) - 1;
+        if (!known_op(instr.op)) return "unknown operator";
+        if (instr.s1 < kSourceConstantOne || instr.s1 > max_source) return "instruction source out of SSA range";
+        if (instr.s2 < kSourceConstantOne || instr.s2 > max_source) return "instruction source out of SSA range";
+    }
+    const int max_output_source = temp_source(static_cast<int>(program.instrs.size()), num_inputs) - 1;
+    for (const int output : program.outputs) {
+        if (output < kSourceConstantOne || output > max_output_source) return "output source out of range";
+    }
+    return std::nullopt;
+}
+
+void require_valid_program(const Program &program, int num_inputs, int num_outputs, const std::string &context) {
+    if (const std::optional<std::string> error = validate_program_invariants(program, num_inputs, num_outputs)) {
+        throw std::logic_error(context + ": " + *error);
+    }
 }
 
 void PackedExamples::append_example(const Example &ex) {
@@ -337,21 +362,9 @@ void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs,
         if (source <= num_inputs) return "inputs[" + std::to_string(source - 1) + "]";
         return "T" + std::to_string(temp_index_from_source(source, num_inputs));
     };
-    const auto valid_source = [num_inputs](int source, std::size_t instruction_count) {
-        return source >= 0 && static_cast<std::size_t>(source) <
-                                  static_cast<std::size_t>(num_inputs) + 1 + instruction_count;
-    };
-    for (std::size_t index = 0; index < program.instrs.size(); ++index) {
-        const Instruction &instruction = program.instrs[index];
-        if (!known_op(instruction.op) || !valid_source(instruction.s1, index) ||
-            !valid_source(instruction.s2, index)) {
-            throw std::runtime_error("Invalid instruction T" + std::to_string(index));
-        }
-    }
-    for (const int output : program.outputs) {
-        if (!valid_source(output, program.instrs.size())) {
-            throw std::runtime_error("Invalid program output source");
-        }
+    if (const std::optional<std::string> error =
+            validate_program_invariants(program, num_inputs, static_cast<int>(program.outputs.size()))) {
+        throw std::runtime_error("Invalid program: " + *error);
     }
 
     out << "#pragma once\n\n"

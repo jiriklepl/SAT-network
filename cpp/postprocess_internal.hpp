@@ -31,8 +31,6 @@ int fresh_source(const ProgramDag &dag, int num_inputs);
 Program canonicalize_dag(const ProgramDag &dag, int num_inputs);
 
 std::string program_key(const Program &program);
-std::optional<std::string> validate_program_invariants(const Program &program, int num_inputs, int num_outputs);
-void require_valid_program(const Program &program, int num_inputs, int num_outputs, const std::string &context);
 
 // --- Scoring (postprocess_score.cpp) -----------------------------------------------------------------------------
 

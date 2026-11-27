@@ -337,12 +337,14 @@ z3::expr packed_mask_value(z3::context &ctx, const PackedMask &mask) {
 std::vector<z3::expr> build_assumption_constraints(z3::context &ctx, const ProgramSpec &spec,
                                                    const Assumptions &assumptions) {
     std::vector<z3::expr> constraints;
-    for (const auto &instr : assumptions.instructions) {
-        constraints.push_back(bv_const(ctx, bv_name("OP", instr.instr_idx), 2) ==
+    for (const auto &assumed : assumptions.instructions) {
+        // An assumption states what the instruction computes; operand order is the encoding's business.
+        const Instruction instr = encoding_operand_order({.op = assumed.op, .s1 = assumed.s1, .s2 = assumed.s2});
+        constraints.push_back(bv_const(ctx, bv_name("OP", assumed.instr_idx), 2) ==
                               bv_val(ctx, static_cast<uint64_t>(instr.op), 2));
-        constraints.push_back(bv_const(ctx, bv_name("S1", instr.instr_idx), spec.idx_bits()) ==
+        constraints.push_back(bv_const(ctx, bv_name("S1", assumed.instr_idx), spec.idx_bits()) ==
                               bv_val(ctx, static_cast<uint64_t>(instr.s1), spec.idx_bits()));
-        constraints.push_back(bv_const(ctx, bv_name("S2", instr.instr_idx), spec.idx_bits()) ==
+        constraints.push_back(bv_const(ctx, bv_name("S2", assumed.instr_idx), spec.idx_bits()) ==
                               bv_val(ctx, static_cast<uint64_t>(instr.s2), spec.idx_bits()));
     }
     for (const auto &output : assumptions.outputs) {

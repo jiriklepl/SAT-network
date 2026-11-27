@@ -159,6 +159,56 @@ TEST_CASE("solver applies assumptions before solving") {
     REQUIRE(unsat.status == SolveStatus::Unsat);
 }
 
+TEST_CASE("solver checks a completely assumed program without the solver") {
+    ProfileData profile;
+    SolveOptions options;
+    options.profile = &profile;
+    // Operands are deliberately not in encoding order.
+    options.assumptions.instructions = {{0, kOpXor, 2, 1}, {1, kOpAnd, 3, kSourceConstantOne}};
+    options.assumptions.outputs = {{0, 4}};
+    const SolveResult result = solve_config(xor_config(2), options);
+    REQUIRE(result.status == SolveStatus::Sat);
+    REQUIRE(result.program.has_value());
+    REQUIRE(profile.solver_checks == 0);
+    REQUIRE(profile.structure_constraints == 0);
+    REQUIRE(verify_program(*result.program, xor_config(2).examples, 2, 1).empty());
+
+    SECTION("a wrong program is unsatisfiable") {
+        options.assumptions.instructions[0].op = kOpAnd;
+        REQUIRE(solve_config(xor_config(2), options).status == SolveStatus::Unsat);
+        REQUIRE(profile.solver_checks == 0);
+    }
+    SECTION("a program that the encoding cannot express is unsatisfiable") {
+        // AND with equal operands and a forward reference violate the structural constraints.
+        options.assumptions.instructions = {{0, kOpXor, 1, 2}, {1, kOpAnd, 3, 3}};
+        REQUIRE(solve_config(xor_config(2), options).status == SolveStatus::Unsat);
+        options.assumptions.instructions = {{0, kOpXor, 1, 4}, {1, kOpAnd, kSourceConstantOne, 3}};
+        REQUIRE(solve_config(xor_config(2), options).status == SolveStatus::Unsat);
+        REQUIRE(profile.solver_checks == 0);
+    }
+    SECTION("structural encoding options still go through the solver") {
+        options.encoding.force_useful = true;
+        REQUIRE(solve_config(xor_config(2), options).status == SolveStatus::Sat);
+        REQUIRE(profile.solver_checks > 0);
+    }
+    SECTION("duplicate assumptions are left to the solver") {
+        options.assumptions.instructions = {{0, kOpXor, 1, 2}, {0, kOpAnd, 1, 2}};
+        REQUIRE(solve_config(xor_config(2), options).status == SolveStatus::Unsat);
+        REQUIRE(profile.solver_checks > 0);
+    }
+}
+
+TEST_CASE("solver accepts partial assumptions with operands in either order") {
+    ProfileData profile;
+    SolveOptions options;
+    options.profile = &profile;
+    options.assumptions.instructions.push_back({0, kOpXor, 2, 1});
+    const SolveResult result = solve_config(xor_config(1), options);
+    REQUIRE(result.status == SolveStatus::Sat);
+    REQUIRE(profile.solver_checks > 0);
+    REQUIRE(result.program->instrs[0].op == kOpXor);
+}
+
 TEST_CASE("solver exports SMT2 with structure, assumptions, and examples") {
     SolveOptions options;
     options.batch_size = 2;

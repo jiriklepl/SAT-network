@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 struct LogicOperator {
@@ -92,6 +93,18 @@ struct Program {
     std::vector<int> outputs;
 };
 
+// The solver encoding breaks the symmetry of commutative operators by requiring s1 < s2 (s1 == s2 is reserved for
+// XOR, as constant false). Returns `instr` with its operands in that order.
+constexpr Instruction encoding_operand_order(Instruction instr) noexcept {
+    if (is_commutative_op(instr.op) && instr.s2 < instr.s1) std::swap(instr.s1, instr.s2);
+    return instr;
+}
+
+// Whether the solver encoding can express `instr` (see `encoding_operand_order`).
+constexpr bool encodable_operands(const Instruction &instr) noexcept {
+    return instr.s1 < instr.s2 || (instr.op == kOpXor && instr.s1 == instr.s2);
+}
+
 struct PackedExamples {
     unsigned width = 0;
     std::vector<PackedMask> input_masks;
@@ -112,6 +125,12 @@ bool known_op(int code);
 PackedMask apply_operator_mask(int code, const PackedMask &left, const PackedMask &right);
 std::string format_source(int idx, int num_inputs);
 int parse_source(std::string_view text, int num_inputs, std::optional<int> max_program_length = std::nullopt);
+
+// Describes the first violated structural invariant, if any: known operators, instruction operands that precede the
+// instruction (SSA order), and in-range outputs.
+std::optional<std::string> validate_program_invariants(const Program &program, int num_inputs, int num_outputs);
+// Throws std::logic_error naming `context` if `program` violates an invariant.
+void require_valid_program(const Program &program, int num_inputs, int num_outputs, const std::string &context);
 
 PackedExamples pack_examples(std::span<const Example> examples, int num_inputs, int num_outputs);
 std::vector<PackedMask> evaluate_all_sources(const Program &program, std::span<const PackedMask> input_masks,

@@ -7,6 +7,7 @@
 
 #include <exception>
 #include <istream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -106,4 +107,25 @@ Assumptions parse_assumptions(std::istream &input, const ProgramSpec &spec) {
         }
     }
     return assumptions;
+}
+
+std::optional<Program> complete_program(const Assumptions &assumptions, const ProgramSpec &spec) {
+    const auto length = static_cast<std::size_t>(spec.program_length);
+    const auto num_outputs = static_cast<std::size_t>(spec.num_outputs);
+    if (assumptions.instructions.size() != length || assumptions.outputs.size() != num_outputs) return std::nullopt;
+
+    Program program;
+    program.instrs.resize(length);
+    program.outputs.assign(num_outputs, -1);
+    for (const InstructionAssumption &assumed : assumptions.instructions) {
+        Instruction &instr = program.instrs.at(static_cast<std::size_t>(assumed.instr_idx));
+        if (instr.op >= 0) return std::nullopt;  // assumed twice
+        instr = encoding_operand_order({.op = assumed.op, .s1 = assumed.s1, .s2 = assumed.s2});
+    }
+    for (const OutputAssumption &assumed : assumptions.outputs) {
+        int &output = program.outputs.at(static_cast<std::size_t>(assumed.out_idx));
+        if (output >= 0) return std::nullopt;  // assumed twice
+        output = assumed.source;
+    }
+    return program;
 }

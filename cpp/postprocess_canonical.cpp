@@ -21,11 +21,6 @@ namespace {
 // `--force-ordered` encoding imposes on the solver.
 using CanonicalInstructionKey = std::tuple<int, int, int>;
 
-Instruction with_ordered_operands(Instruction instr) {
-    if (is_commutative_op(instr.op) && instr.s2 < instr.s1) std::swap(instr.s1, instr.s2);
-    return instr;
-}
-
 std::set<int> reachable_nodes(const ProgramDag &dag, int num_inputs) {
     std::set<int> reachable;
     std::vector<int> to_visit(dag.outputs.begin(), dag.outputs.end());
@@ -59,7 +54,7 @@ Program canonicalize_dag_once(const ProgramDag &dag, int num_inputs) {
             const Instruction &node = dag.nodes.at(source);
             if (!is_ready(node.s1) || !is_ready(node.s2)) continue;
             const Instruction instr =
-                with_ordered_operands({.op = node.op, .s1 = remapped(node.s1), .s2 = remapped(node.s2)});
+                encoding_operand_order({.op = node.op, .s1 = remapped(node.s1), .s2 = remapped(node.s2)});
             const std::pair candidate{CanonicalInstructionKey{instr.s2, instr.s1, op_rank(instr.op)}, source};
             if (!best.has_value() || candidate < *best) {
                 best = candidate;
@@ -130,28 +125,4 @@ std::string program_key(const Program &program) {
         key += std::to_string(output) + ",";
     }
     return key;
-}
-
-std::optional<std::string> validate_program_invariants(const Program &program, int num_inputs, int num_outputs) {
-    if (num_inputs < 0) return "negative input count";
-    if (num_outputs < 0) return "negative output count";
-    if (program.outputs.size() != static_cast<std::size_t>(num_outputs)) return "wrong output count";
-    for (std::size_t instr_idx = 0; instr_idx < program.instrs.size(); ++instr_idx) {
-        const Instruction &instr = program.instrs[instr_idx];
-        const int max_source = temp_source(static_cast<int>(instr_idx), num_inputs) - 1;
-        if (!known_op(instr.op)) return "unknown operator";
-        if (instr.s1 < kSourceConstantOne || instr.s1 > max_source) return "instruction source out of SSA range";
-        if (instr.s2 < kSourceConstantOne || instr.s2 > max_source) return "instruction source out of SSA range";
-    }
-    const int max_output_source = temp_source(static_cast<int>(program.instrs.size()), num_inputs) - 1;
-    for (const int output : program.outputs) {
-        if (output < kSourceConstantOne || output > max_output_source) return "output source out of range";
-    }
-    return std::nullopt;
-}
-
-void require_valid_program(const Program &program, int num_inputs, int num_outputs, const std::string &context) {
-    if (const std::optional<std::string> error = validate_program_invariants(program, num_inputs, num_outputs)) {
-        throw std::logic_error(context + ": " + *error);
-    }
 }
