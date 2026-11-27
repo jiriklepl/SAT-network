@@ -4,6 +4,7 @@
 #include "mask.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 #include <algorithm>
 #include <bit>
@@ -29,6 +30,11 @@ constexpr int kXorOperatorCost = 2;
 
 constexpr bool is_commutative_op(int op) noexcept {
     return op == kOpAnd || op == kOpXor || op == kOpOr;
+}
+
+// Applies an operator to one 64-example word of two packed masks.
+constexpr std::uint64_t apply_operator_word(int op, std::uint64_t left, std::uint64_t right) noexcept {
+    return op == kOpAnd ? (left & right) : op == kOpXor ? (left ^ right) : (left | right);
 }
 
 constexpr int input_source(int input_idx) {

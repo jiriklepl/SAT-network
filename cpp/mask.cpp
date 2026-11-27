@@ -195,6 +195,18 @@ PackedMask all_ones(unsigned width) {
     return {width, std::move(words)};
 }
 
+bool agree_on(const PackedMask &left, const PackedMask &right, const PackedMask &care) {
+    require_same_width(left, right);
+    require_same_width(left, care);
+    const auto left_words = left.words();
+    const auto right_words = right.words();
+    const auto care_words = care.words();
+    for (std::size_t idx = 0; idx < left_words.size(); ++idx) {
+        if (((left_words[idx] ^ right_words[idx]) & care_words[idx]) != 0) return false;
+    }
+    return true;
+}
+
 PackedMask single_bit(std::size_t idx, unsigned width) {
     PackedMask result(width);
     result.set(idx);

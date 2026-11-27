@@ -6,6 +6,7 @@
 #include "postprocess.hpp"
 #include "profile.hpp"
 #include "program.hpp"
+#include "quantified_spec.hpp"
 #include "symbolic_verifier.hpp"
 
 #include <boost/dynamic_bitset.hpp>
@@ -34,6 +35,9 @@ using Clock = std::chrono::steady_clock;
 double elapsed_seconds(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
+
+// Number of sampled rows that post-processing simulates when the quantified domain is not unrolled.
+constexpr std::size_t kPostProcessBasisSize = 4096;
 
 constexpr std::string_view check_result_name(z3::check_result result) {
     if (result == z3::sat) return "sat";
@@ -298,6 +302,15 @@ SolveResult solve_config(const Config &cfg, const SolveOptions &options) {
     if (options.postprocess.enabled) {
         PostProcessOptions postprocess = options.postprocess;
         postprocess.verifier = verifier.get();
+        if (verifier != nullptr) {
+            // Post-processing filters its rewrites by simulation before proving them, and rows are far cheaper
+            // to sample than proofs are to refute, so give it a denser picture of the domain than CEGIS needed.
+            if (merged.empty()) merged = cfg.examples;
+            const std::vector<Example> samples =
+                seed_basis(*cfg.quantified, kPostProcessBasisSize, postprocess.random_seed);
+            merged.insert(merged.end(), samples.begin(), samples.end());
+            basis = merged;
+        }
         program = timed_post_process_program(*program, basis, spec.num_inputs, spec.num_outputs, postprocess,
                                              options.profile);
     }

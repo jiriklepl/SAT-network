@@ -7,10 +7,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <set>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <vector>
 
@@ -71,6 +74,56 @@ std::vector<Example> all_examples(int num_inputs, bool (*output_fn)(const std::v
         examples.push_back(std::move(example));
     }
     return examples;
+}
+
+// Runs single generators on a base program, the way the beam search does for each of its states.
+struct GeneratorHarness {
+    std::vector<Example> examples;
+    int num_inputs = 0;
+    int num_outputs = 0;
+    PostProcessOptions options = enabled_options();
+    ProfileData profile;
+    ResynthesisCache resynthesis_cache;
+
+    std::vector<Program> run(PostProcessGenerator id, void (*generate)(GeneratorContext &, GeneratorRun &),
+                             const Program &program) {
+        const PackedExamples packed = pack_examples(examples, num_inputs, num_outputs);
+        const Program base = canonicalize_program(program, num_inputs);
+        require_equivalent(base, examples, num_inputs, num_outputs);
+        const std::string base_key = program_key(base);
+        BaseSimulation simulation(base, packed);
+        std::set<std::string> seen;
+        GeneratorContext context{
+            .base = base,
+            .base_key = base_key,
+            .num_inputs = num_inputs,
+            .num_outputs = num_outputs,
+            .options = options,
+            .profile = &profile,
+            .simulation = simulation,
+            .seen = seen,
+            .resynthesis_cache = resynthesis_cache,
+        };
+        GeneratorRun generator_run(context, id);
+        generate(context, generator_run);
+        std::vector<Program> candidates = generator_run.take_candidates();
+        for (const Program &candidate : candidates) {
+            require_equivalent(candidate, examples, num_inputs, num_outputs);
+            require_canonical(candidate, num_inputs);
+        }
+        return candidates;
+    }
+};
+
+std::size_t shortest_length(const std::vector<Program> &candidates) {
+    REQUIRE_FALSE(candidates.empty());
+    return std::ranges::min_element(candidates, {}, [](const Program &program) { return program.instrs.size(); })
+        ->instrs.size();
+}
+
+bool contains_program(const std::vector<Program> &candidates, const Program &expected) {
+    return std::ranges::any_of(candidates,
+                               [&](const Program &program) { return program_key(program) == program_key(expected); });
 }
 
 }  // namespace
@@ -441,8 +494,8 @@ TEST_CASE("post-process replacement search accepts output-preserving internal va
     ProfileData profile;
     const Program simplified = post_process_program(program, examples, 3, 1, options, &profile);
     require_equivalent(simplified, examples, 3, 1);
-    REQUIRE(profile.post_processing_replacement_candidates_considered > 0);
-    REQUIRE(profile.post_processing_replacement_candidates_materialized > 0);
+    REQUIRE(profile.generator(PostProcessGenerator::Replacement).considered > 0);
+    REQUIRE(profile.generator(PostProcessGenerator::Replacement).materialized > 0);
 }
 
 TEST_CASE("post-process candidate cap does not starve replacement search") {
@@ -462,8 +515,8 @@ TEST_CASE("post-process candidate cap does not starve replacement search") {
     ProfileData profile;
     const Program simplified = post_process_program(program, examples, 3, 1, options, &profile);
     require_equivalent(simplified, examples, 3, 1);
-    REQUIRE(profile.post_processing_mask_candidates_materialized > 0);
-    REQUIRE(profile.post_processing_replacement_candidates_materialized > 0);
+    REQUIRE(profile.generator(PostProcessGenerator::Substitution).materialized > 0);
+    REQUIRE(profile.generator(PostProcessGenerator::Replacement).materialized > 0);
 }
 
 TEST_CASE("post-process replacement search is seed reproducible") {
@@ -600,19 +653,196 @@ TEST_CASE("post-process local SAT resynthesis updates profile counters") {
     ProfileData profile;
     const Program simplified = post_process_program(program, examples, 3, 1, options, &profile);
     require_equivalent(simplified, examples, 3, 1);
-    REQUIRE(profile.post_processing_mask_generator_seconds >= 0.0);
-    REQUIRE(profile.post_processing_replacement_generator_seconds >= 0.0);
-    REQUIRE(profile.post_processing_resynthesis_generator_seconds >= 0.0);
-    REQUIRE(profile.post_processing_mask_candidates_considered >= profile.post_processing_mask_candidates_accepted);
-    REQUIRE(profile.post_processing_mask_candidates_materialized >= profile.post_processing_mask_candidates_accepted);
-    REQUIRE(profile.post_processing_resynthesis_windows_considered > 0);
-    REQUIRE(profile.post_processing_resynthesis_candidates_considered ==
-            profile.post_processing_resynthesis_windows_considered);
+    for (const GeneratorProfile &generator : profile.post_processing_generators) {
+        REQUIRE(generator.seconds >= 0.0);
+        REQUIRE(generator.considered >= generator.materialized);
+        REQUIRE(generator.materialized >= generator.accepted);
+        REQUIRE(generator.invalid == 0);
+        REQUIRE(generator.timeout_exits == 0);
+    }
+    const GeneratorProfile &resynthesis = profile.generator(PostProcessGenerator::Resynthesis);
+    REQUIRE(resynthesis.considered > 0);
+    REQUIRE(resynthesis.materialized > 0);
     REQUIRE(profile.post_processing_resynthesis_windows_sat > 0);
-    REQUIRE(profile.post_processing_resynthesis_candidates_materialized > 0);
-    REQUIRE(profile.post_processing_resynthesis_candidates_materialized >=
-            profile.post_processing_resynthesis_candidates_accepted);
-    REQUIRE(profile.post_processing_mask_timeout_exits == 0);
-    REQUIRE(profile.post_processing_replacement_timeout_exits == 0);
-    REQUIRE(profile.post_processing_resynthesis_timeout_exits == 0);
+}
+
+TEST_CASE("canonicalization accepts DAGs with sparse keys and forward references") {
+    // XOR(a, b) keyed out of order: 9 reads 20, which reads the inputs.
+    ProgramDag dag;
+    dag.nodes[9] = Instruction{kOpXor, 20, 2};
+    dag.nodes[20] = Instruction{kOpAnd, 2, 1};
+    dag.nodes[7] = Instruction{kOpOr, 1, 2};  // unreachable
+    dag.outputs = {9};
+    const Program canonical = canonicalize_dag(dag, 2);
+    REQUIRE(canonical.instrs.size() == 2);
+    REQUIRE(canonical.instrs[0].op == kOpAnd);
+    REQUIRE(canonical.instrs[1].op == kOpXor);
+    REQUIRE(canonical.instrs[1].s1 == 2);
+    REQUIRE(canonical.instrs[1].s2 == 3);
+    REQUIRE(canonical.outputs == std::vector<int>{4});
+    REQUIRE(fresh_source(dag, 2) == 21);
+
+    ProgramDag cyclic;
+    cyclic.nodes[3] = Instruction{kOpAnd, 1, 4};
+    cyclic.nodes[4] = Instruction{kOpAnd, 1, 3};
+    cyclic.outputs = {4};
+    REQUIRE_THROWS_AS(canonicalize_dag(cyclic, 2), std::runtime_error);
+
+    ProgramDag dangling;
+    dangling.nodes[3] = Instruction{kOpAnd, 1, 5};
+    dangling.outputs = {3};
+    REQUIRE_THROWS_AS(canonicalize_dag(dangling, 2), std::runtime_error);
+}
+
+TEST_CASE("substitution generator merges sources that only differ where they are unobservable") {
+    // T1 = XOR(I0, I1) is read only by AND(I0, T1), so it merely has to equal NOT I1 while I0 is true.
+    const Program program{
+        {Instruction{kOpXor, kSourceConstantOne, 2}, Instruction{kOpXor, 1, 2}, Instruction{kOpAnd, 1, 4}},
+        {5, 3},
+    };
+    GeneratorHarness harness{.examples = {}, .num_inputs = 2, .num_outputs = 2};
+    harness.examples = {
+        {{false, false}, {false, true}},
+        {{true, false}, {true, true}},
+        {{false, true}, {false, false}},
+        {{true, true}, {false, false}},
+    };
+    const std::vector<Program> candidates =
+        harness.run(PostProcessGenerator::Substitution, generate_substitution_candidates, program);
+    const Program merged{{Instruction{kOpXor, kSourceConstantOne, 2}, Instruction{kOpAnd, 1, 3}}, {4, 3}};
+    REQUIRE(contains_program(candidates, merged));
+}
+
+TEST_CASE("substitution generator can keep the later of two equivalent sources") {
+    // XOR(OR, AND) recomputes the XOR(I0, I1) that follows it; only rerouting to the later source frees three
+    // instructions at once.
+    const Program program{
+        {Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 1, 2}, Instruction{kOpXor, 1, 2}, Instruction{kOpXor, 3, 4}},
+        {6, 5},
+    };
+    GeneratorHarness harness{.examples = {}, .num_inputs = 2, .num_outputs = 2};
+    harness.examples = {
+        {{false, false}, {false, false}},
+        {{true, false}, {true, true}},
+        {{false, true}, {true, true}},
+        {{true, true}, {false, false}},
+    };
+    const std::vector<Program> candidates =
+        harness.run(PostProcessGenerator::Substitution, generate_substitution_candidates, program);
+    REQUIRE(contains_program(candidates, Program{{Instruction{kOpXor, 1, 2}}, {3, 3}}));
+}
+
+TEST_CASE("replacement generator accepts gates that differ only where the instruction is unobservable") {
+    // OUT = AND(I0, XOR(I0, I1)): while I0 is true the XOR equals NOT I1.
+    const Program program{{Instruction{kOpXor, 1, 2}, Instruction{kOpAnd, 1, 3}}, {4}};
+    GeneratorHarness harness{.examples = {}, .num_inputs = 2, .num_outputs = 1};
+    harness.examples = {
+        {{false, false}, {false}},
+        {{true, false}, {true}},
+        {{false, true}, {false}},
+        {{true, true}, {false}},
+    };
+    harness.options.replace_patience = 0;
+    const std::vector<Program> candidates =
+        harness.run(PostProcessGenerator::Replacement, generate_replacement_candidates, program);
+    const Program negated{{Instruction{kOpXor, kSourceConstantOne, 2}, Instruction{kOpAnd, 1, 3}}, {4}};
+    REQUIRE(contains_program(candidates, negated));
+    const GeneratorProfile &stats = harness.profile.generator(PostProcessGenerator::Replacement);
+    REQUIRE(stats.considered > stats.materialized);
+    REQUIRE(stats.materialized == stats.accepted);
+}
+
+TEST_CASE("replacement generator spells constant false as XOR of the constant with itself") {
+    // The AND is false on every example, and no existing source is.
+    const Program program{{Instruction{kOpXor, kSourceConstantOne, 1}, Instruction{kOpAnd, 1, 2}}, {3}};
+    GeneratorHarness harness{.examples = {}, .num_inputs = 1, .num_outputs = 1};
+    harness.examples = {{{false}, {false}}, {{true}, {false}}};
+    harness.options.replace_patience = 0;
+    const std::vector<Program> candidates =
+        harness.run(PostProcessGenerator::Replacement, generate_replacement_candidates, program);
+    const Program constant_false{{Instruction{kOpXor, kSourceConstantOne, kSourceConstantOne}}, {2}};
+    REQUIRE(contains_program(candidates, constant_false));
+}
+
+TEST_CASE("resynthesis generator exploits observability don't-cares of single-output windows") {
+    // T2 = I0 AND XNOR(I1, I2) needs three gates, but it is only observed while I1 is true, where it is I0 AND I2.
+    const Program program{
+        {Instruction{kOpXor, 2, 3}, Instruction{kOpXor, kSourceConstantOne, 4}, Instruction{kOpAnd, 1, 5},
+         Instruction{kOpAnd, 2, 6}},
+        {7},
+    };
+    GeneratorHarness harness{.examples = {}, .num_inputs = 3, .num_outputs = 1};
+    harness.examples = all_examples(
+        3, [](const std::vector<int> &inputs) { return inputs[0] != 0 && inputs[1] != 0 && inputs[2] != 0; });
+    harness.options.resynthesis_maxnodes = 3;
+    harness.options.resynthesis_patience = 0;
+    const std::vector<Program> candidates =
+        harness.run(PostProcessGenerator::Resynthesis, generate_resynthesis_candidates, program);
+    REQUIRE(shortest_length(candidates) <= 3);
+}
+
+TEST_CASE("resynthesis generator exploits input patterns that never occur") {
+    // The two-gate window OR(AND(I0, I1), I2) has three essential inputs in general, but here I0 always equals I1.
+    const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 3, 4}}, {5}};
+    GeneratorHarness harness{.examples = {}, .num_inputs = 3, .num_outputs = 1};
+    harness.examples = {
+        {{false, false, false}, {false}},
+        {{false, false, true}, {true}},
+        {{true, true, false}, {true}},
+        {{true, true, true}, {true}},
+    };
+    harness.options.resynthesis_maxnodes = 2;
+    const std::vector<Program> candidates =
+        harness.run(PostProcessGenerator::Resynthesis, generate_resynthesis_candidates, program);
+    REQUIRE(shortest_length(candidates) == 1);
+    REQUIRE(harness.profile.post_processing_resynthesis_windows_pruned == 0);
+}
+
+TEST_CASE("resynthesis generator prunes windows by the gate-count lower bound without a solver query") {
+    // AND(AND(I0, I1), I2) depends on three inputs, so it cannot shrink to one gate.
+    const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpAnd, 3, 4}}, {5}};
+    GeneratorHarness harness{.examples = {}, .num_inputs = 3, .num_outputs = 1};
+    harness.examples = all_examples(
+        3, [](const std::vector<int> &inputs) { return inputs[0] != 0 && inputs[1] != 0 && inputs[2] != 0; });
+    harness.options.resynthesis_maxnodes = 2;
+    REQUIRE(harness.run(PostProcessGenerator::Resynthesis, generate_resynthesis_candidates, program).empty());
+    REQUIRE(harness.profile.generator(PostProcessGenerator::Resynthesis).considered == 1);
+    REQUIRE(harness.profile.post_processing_resynthesis_windows_pruned == 1);
+    REQUIRE(harness.resynthesis_cache.empty());
+}
+
+TEST_CASE("resynthesis generator caches window functions across base programs") {
+    // XNOR needs two gates: the bound allows one, the solver refutes it, and the refutation is remembered.
+    const Program program{{Instruction{kOpXor, 1, 2}, Instruction{kOpXor, kSourceConstantOne, 3}}, {4}};
+    GeneratorHarness harness{.examples = {}, .num_inputs = 2, .num_outputs = 1};
+    harness.examples =
+        all_examples(2, [](const std::vector<int> &inputs) { return (inputs[0] != 0) == (inputs[1] != 0); });
+    harness.options.resynthesis_maxnodes = 2;
+    REQUIRE(harness.run(PostProcessGenerator::Resynthesis, generate_resynthesis_candidates, program).empty());
+    REQUIRE(harness.profile.post_processing_resynthesis_windows_pruned == 0);
+    REQUIRE(harness.profile.post_processing_resynthesis_windows_cached == 0);
+    REQUIRE(harness.resynthesis_cache.size() == 1);
+    REQUIRE_FALSE(harness.resynthesis_cache.begin()->second.has_value());
+
+    REQUIRE(harness.run(PostProcessGenerator::Resynthesis, generate_resynthesis_candidates, program).empty());
+    REQUIRE(harness.profile.post_processing_resynthesis_windows_cached == 1);
+    REQUIRE(harness.resynthesis_cache.size() == 1);
+}
+
+TEST_CASE("generators respect the candidate cap") {
+    // Few examples leave many output-preserving alternatives for both instructions.
+    const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 4, 3}}, {5}};
+    GeneratorHarness harness{.examples = {}, .num_inputs = 3, .num_outputs = 1};
+    harness.examples = {
+        {{false, false, false}, {false}},
+        {{true, true, false}, {true}},
+        {{true, false, true}, {true}},
+        {{false, true, true}, {true}},
+    };
+    harness.options.replace_patience = 0;
+    const std::size_t uncapped =
+        harness.run(PostProcessGenerator::Replacement, generate_replacement_candidates, program).size();
+    REQUIRE(uncapped > 2);
+    harness.options.beam_candidates = 2;
+    REQUIRE(harness.run(PostProcessGenerator::Replacement, generate_replacement_candidates, program).size() == 2);
 }

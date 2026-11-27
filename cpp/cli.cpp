@@ -170,60 +170,48 @@ SolveOptions make_solve_options(const CliOptions &cli, const Logger &logger) {
 
 void print_profile(std::ostream &err, const ProfileData &profile) {
     err << std::fixed << std::setprecision(6);
-    const std::pair<std::string_view, double> time_metrics[] = {
-        {"dataset_generation_seconds", profile.dataset_generation_seconds},
-        {"structure_encoding_seconds", profile.structure_encoding_seconds},
-        {"example_packing_seconds", profile.example_packing_seconds},
-        {"example_encoding_seconds", profile.example_encoding_seconds},
-        {"z3_solve_seconds", profile.z3_solve_seconds},
-        {"model_extraction_seconds", profile.model_extraction_seconds},
-        {"post_processing_seconds", profile.post_processing_seconds},
-        {"post_processing_mask_generator_seconds", profile.post_processing_mask_generator_seconds},
-        {"post_processing_replacement_generator_seconds", profile.post_processing_replacement_generator_seconds},
-        {"post_processing_resynthesis_generator_seconds", profile.post_processing_resynthesis_generator_seconds},
-        {"packed_verification_seconds", profile.packed_verification_seconds},
-        {"symbolic_verifier_seconds", profile.symbolic_verifier_seconds},
-    };
-    for (const auto &[name, value] : time_metrics) {
-        err << "PROFILE " << name << '=' << value << '\n';
-    }
+    const auto print = [&err](std::string_view name, auto value) { err << "PROFILE " << name << '=' << value << '\n'; };
 
-    const std::pair<std::string_view, std::size_t> count_metrics[] = {
-        {"structure_constraints", profile.structure_constraints},
-        {"example_constraints", profile.example_constraints},
-        {"example_batches", profile.example_batches},
-        {"packed_examples", profile.packed_examples},
-        {"solver_checks", profile.solver_checks},
-        {"model_extractions", profile.model_extractions},
-        {"post_processing_runs", profile.post_processing_runs},
-        {"post_processing_input_instructions", profile.post_processing_input_instructions},
-        {"post_processing_output_instructions", profile.post_processing_output_instructions},
-        {"post_processing_mask_candidates_considered", profile.post_processing_mask_candidates_considered},
-        {"post_processing_mask_candidates_materialized", profile.post_processing_mask_candidates_materialized},
-        {"post_processing_mask_candidates_accepted", profile.post_processing_mask_candidates_accepted},
-        {"post_processing_mask_invalid_candidates", profile.post_processing_mask_invalid_candidates},
-        {"post_processing_mask_timeout_exits", profile.post_processing_mask_timeout_exits},
-        {"post_processing_replacement_candidates_considered", profile.post_processing_replacement_candidates_considered},
-        {"post_processing_replacement_candidates_materialized", profile.post_processing_replacement_candidates_materialized},
-        {"post_processing_replacement_candidates_accepted", profile.post_processing_replacement_candidates_accepted},
-        {"post_processing_replacement_invalid_candidates", profile.post_processing_replacement_invalid_candidates},
-        {"post_processing_replacement_timeout_exits", profile.post_processing_replacement_timeout_exits},
-        {"post_processing_resynthesis_windows_considered", profile.post_processing_resynthesis_windows_considered},
-        {"post_processing_resynthesis_windows_sat", profile.post_processing_resynthesis_windows_sat},
-        {"post_processing_resynthesis_candidates_considered", profile.post_processing_resynthesis_candidates_considered},
-        {"post_processing_resynthesis_candidates_materialized", profile.post_processing_resynthesis_candidates_materialized},
-        {"post_processing_resynthesis_invalid_candidates", profile.post_processing_resynthesis_invalid_candidates},
-        {"post_processing_resynthesis_candidates_accepted", profile.post_processing_resynthesis_candidates_accepted},
-        {"post_processing_resynthesis_timeout_exits", profile.post_processing_resynthesis_timeout_exits},
-        {"verification_examples", profile.verification_examples},
-        {"symbolic_verifier_checks", profile.symbolic_verifier_checks},
-        {"symbolic_counterexamples", profile.symbolic_counterexamples},
-        {"bv_cache_hits", profile.bv_cache_hits},
-        {"bv_cache_misses", profile.bv_cache_misses},
-    };
-    for (const auto &[name, value] : count_metrics) {
-        err << "PROFILE " << name << '=' << value << '\n';
+    print("dataset_generation_seconds", profile.dataset_generation_seconds);
+    print("structure_encoding_seconds", profile.structure_encoding_seconds);
+    print("example_packing_seconds", profile.example_packing_seconds);
+    print("example_encoding_seconds", profile.example_encoding_seconds);
+    print("z3_solve_seconds", profile.z3_solve_seconds);
+    print("model_extraction_seconds", profile.model_extraction_seconds);
+    print("post_processing_seconds", profile.post_processing_seconds);
+    print("packed_verification_seconds", profile.packed_verification_seconds);
+    print("symbolic_verifier_seconds", profile.symbolic_verifier_seconds);
+
+    print("structure_constraints", profile.structure_constraints);
+    print("example_constraints", profile.example_constraints);
+    print("example_batches", profile.example_batches);
+    print("packed_examples", profile.packed_examples);
+    print("solver_checks", profile.solver_checks);
+    print("model_extractions", profile.model_extractions);
+    print("post_processing_runs", profile.post_processing_runs);
+    print("post_processing_input_instructions", profile.post_processing_input_instructions);
+    print("post_processing_output_instructions", profile.post_processing_output_instructions);
+    print("post_processing_candidates_verified", profile.post_processing_candidates_verified);
+    print("post_processing_candidates_refuted", profile.post_processing_candidates_refuted);
+    for (std::size_t idx = 0; idx < kPostProcessGeneratorCount; ++idx) {
+        const GeneratorProfile &generator = profile.post_processing_generators[idx];
+        const std::string prefix =
+            "post_processing_" + std::string(post_process_generator_name(static_cast<PostProcessGenerator>(idx)));
+        print(prefix + "_generator_seconds", generator.seconds);
+        print(prefix + "_candidates_considered", generator.considered);
+        print(prefix + "_candidates_materialized", generator.materialized);
+        print(prefix + "_candidates_accepted", generator.accepted);
+        print(prefix + "_invalid_candidates", generator.invalid);
+        print(prefix + "_timeout_exits", generator.timeout_exits);
     }
+    print("post_processing_resynthesis_windows_pruned", profile.post_processing_resynthesis_windows_pruned);
+    print("post_processing_resynthesis_windows_cached", profile.post_processing_resynthesis_windows_cached);
+    print("post_processing_resynthesis_windows_sat", profile.post_processing_resynthesis_windows_sat);
+    print("verification_examples", profile.verification_examples);
+    print("symbolic_verifier_checks", profile.symbolic_verifier_checks);
+    print("symbolic_counterexamples", profile.symbolic_counterexamples);
+    print("bv_cache_hits", profile.bv_cache_hits);
+    print("bv_cache_misses", profile.bv_cache_misses);
 }
 
 Assumptions load_assumptions(const CliOptions &cli, const Config &cfg, std::istream &in) {

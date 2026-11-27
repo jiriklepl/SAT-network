@@ -71,8 +71,9 @@ add_library(sat_synth_core
   cpp/logging.cpp
   cpp/mask.cpp
   cpp/postprocess.cpp
+  cpp/postprocess_canonical.cpp
   cpp/postprocess_common.cpp
-  cpp/postprocess_mask.cpp
+  cpp/postprocess_generators.cpp
   cpp/postprocess_resynthesis.cpp
   cpp/postprocess_score.cpp
   cpp/program.cpp

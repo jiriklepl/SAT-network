@@ -41,4 +41,6 @@ private:
 };
 
 PackedMask all_ones(unsigned width);
+// True when `left` and `right` hold the same bit wherever `care` is set.
+bool agree_on(const PackedMask &left, const PackedMask &right, const PackedMask &care);
 PackedMask single_bit(std::size_t idx, unsigned width);

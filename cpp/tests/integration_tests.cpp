@@ -477,9 +477,9 @@ TEST_CASE("CLI profiling, verbosity, and symbolic CEGIS end-to-end") {
         REQUIRE(res.stderr_text.contains("PROFILE post_processing_input_instructions=2"));
         REQUIRE(res.stderr_text.contains("PROFILE post_processing_output_instructions=1"));
         REQUIRE(std::regex_search(res.stderr_text,
-                                  std::regex("PROFILE post_processing_mask_candidates_considered=[1-9]")));
+                                  std::regex("PROFILE post_processing_substitution_candidates_considered=[1-9]")));
         REQUIRE(std::regex_search(res.stderr_text,
-                                  std::regex("PROFILE post_processing_resynthesis_windows_considered=[1-9]")));
+                                  std::regex("PROFILE post_processing_resynthesis_candidates_considered=[1-9]")));
     }
 
     SECTION("symbolic CEGIS and post-processing via --max-materialized-examples") {

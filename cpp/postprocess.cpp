@@ -1,15 +1,17 @@
 #include "postprocess.hpp"
 
 #include "datasets.hpp"
-#include "mask.hpp"
+#include "logging.hpp"
 #include "postprocess_internal.hpp"
 #include "profile.hpp"
 #include "program.hpp"
 #include "symbolic_verifier.hpp"
 
-#include <algorithm>
 #include <cstddef>
 
+#include <algorithm>
+#include <array>
+#include <iterator>
 #include <limits>
 #include <set>
 #include <span>
@@ -21,6 +23,23 @@
 
 namespace {
 
+struct GeneratorSpec {
+    PostProcessGenerator id;
+    void (*generate)(GeneratorContext &context, GeneratorRun &run);
+};
+
+// Cheap generators run first; their candidates also shield the SAT-based one from duplicate work.
+constexpr std::array<GeneratorSpec, kPostProcessGeneratorCount> kGenerators{{
+    {PostProcessGenerator::Substitution, generate_substitution_candidates},
+    {PostProcessGenerator::OutputSelect, generate_output_select_candidates},
+    {PostProcessGenerator::Replacement, generate_replacement_candidates},
+    {PostProcessGenerator::Resynthesis, generate_resynthesis_candidates},
+}};
+
+void log(const PostProcessOptions &options, int level, const std::string &message) {
+    if (options.logger != nullptr) options.logger->log(level, message);
+}
+
 std::string score_phase_summary(const PostProcessScorePhase &phase) {
     std::ostringstream out;
     for (std::size_t idx = 0; idx < phase.size(); ++idx) {
@@ -31,130 +50,128 @@ std::string score_phase_summary(const PostProcessScorePhase &phase) {
     return out.str();
 }
 
-struct ScoredCandidate {
-    Program program;
-    ProgramScore score;
-};
+// The state shared by all rounds and phases of one post-processing run.
+struct Search {
+    VerificationOracle &oracle;
+    const PostProcessOptions &options;
+    ProfileData *profile;
+    ResynthesisCache resynthesis_cache;
 
-std::vector<ScoredCandidate> score_and_sort_candidates(std::vector<Program> candidates, int num_inputs,
-                                                       const PackedExamples &packed, const PostProcessScorePhase &phase,
-                                                       unsigned random_seed) {
-    std::vector<ScoredCandidate> scored;
-    scored.reserve(candidates.size());
-    for (auto &cand : candidates) {
-        ProgramScore score = score_program(cand, num_inputs, packed, phase, random_seed);
-        scored.push_back({std::move(cand), std::move(score)});
-    }
-    std::ranges::sort(scored, [](const auto &left, const auto &right) { return left.score < right.score; });
-    return scored;
-}
-
-std::vector<Program> generate_candidates(const Program &program, VerificationOracle &oracle,
-                                         const PostProcessOptions &options, const PostProcessScorePhase &phase,
-                                         ProfileData *profile) {
-    const int num_inputs = oracle.num_inputs();
-    const Program base = canonicalize_program(program, num_inputs);
-    const std::string base_key = program_key(base);
-    const std::size_t max_candidates = options.beam_candidates;
-
-    std::set<std::string> seen;
-    const std::size_t before_mask = profile == nullptr ? 0 : profile->post_processing_mask_candidates_accepted;
-    const std::size_t before_replacement =
-        profile == nullptr ? 0 : profile->post_processing_replacement_candidates_accepted;
-    std::vector<Program> candidates =
-        generate_mask_simplification_candidates(base, oracle, base_key, seen, max_candidates, options, profile);
-    const std::size_t after_mask = profile == nullptr ? 0 : profile->post_processing_mask_candidates_accepted;
-    const std::size_t after_replacement =
-        profile == nullptr ? 0 : profile->post_processing_replacement_candidates_accepted;
-    if (options.logger != nullptr) {
-        options.logger->log(3, "Post-process mask/replacement generators accepted " +
-                                   std::to_string(after_mask - before_mask) + "/" +
-                                   std::to_string(after_replacement - before_replacement) + " candidates");
-    }
-    const std::size_t before_resynthesis =
-        profile == nullptr ? 0 : profile->post_processing_resynthesis_candidates_accepted;
-    std::vector<Program> resynth_candidates =
-        generate_resynthesis_candidates(base, oracle, options, base_key, seen, max_candidates, profile);
-    candidates.insert(candidates.end(), std::make_move_iterator(resynth_candidates.begin()),
-                      std::make_move_iterator(resynth_candidates.end()));
-    const std::size_t after_resynthesis =
-        profile == nullptr ? 0 : profile->post_processing_resynthesis_candidates_accepted;
-    if (options.logger != nullptr) {
-        options.logger->log(3, "Post-process resynthesis generator accepted " +
-                                   std::to_string(after_resynthesis - before_resynthesis) + " candidates");
+    ProgramScore score(const Program &program, const PostProcessScorePhase &phase) const {
+        return score_program(program, oracle.num_inputs(), oracle.packed(), phase, options.random_seed);
     }
 
-    std::vector<ScoredCandidate> scored =
-        score_and_sort_candidates(std::move(candidates), num_inputs, oracle.packed(), phase, options.random_seed);
-    if (max_candidates != 0 && scored.size() > max_candidates) scored.resize(max_candidates);
-    std::vector<Program> result;
-    result.reserve(scored.size());
-    for (auto &item : scored) {
-        result.push_back(std::move(item.program));
-    }
-    return result;
-}
-
-Program run_score_phase(const Program &start, VerificationOracle &oracle, const PostProcessOptions &options,
-                        const PostProcessScorePhase &phase, ProfileData *profile) {
-    const int num_inputs = oracle.num_inputs();
-    Program best = start;
-    ProgramScore best_score = score_program(best, num_inputs, oracle.packed(), phase, options.random_seed);
-    ProgramScore start_score = best_score;
-    std::size_t scored_gen = oracle.basis_generation();
-    std::vector<Program> beam{best};
-    std::set<std::string> globally_seen{program_key(best)};
-    const std::size_t max_rounds =
-        options.beam_rounds == 0 ? std::numeric_limits<std::size_t>::max() : options.beam_rounds;
-
-    for (std::size_t round = 0; round < max_rounds; ++round) {
-        if (options.logger != nullptr) {
-            options.logger->log(3, "Post-process round " + std::to_string(round + 1) + " starting with beam size " +
-                                       std::to_string(beam.size()));
+    // Sorts by score and keeps the best `limit` programs (all of them if `limit` is zero).
+    std::vector<Program> best_of(std::vector<Program> programs, const PostProcessScorePhase &phase,
+                                 std::size_t limit) const {
+        std::vector<std::pair<ProgramScore, Program>> scored;
+        scored.reserve(programs.size());
+        for (Program &program : programs) {
+            ProgramScore program_score = score(program, phase);
+            scored.emplace_back(std::move(program_score), std::move(program));
         }
-        std::vector<Program> next;
-        for (const Program &state : beam) {
-            const std::vector<Program> candidates = generate_candidates(state, oracle, options, phase, profile);
-            for (const Program &candidate : candidates) {
-                if (globally_seen.insert(program_key(candidate)).second) {
-                    next.push_back(candidate);
+        std::ranges::sort(scored, [](const auto &left, const auto &right) { return left.first < right.first; });
+        if (limit != 0 && scored.size() > limit) scored.resize(limit);
+        std::vector<Program> result;
+        result.reserve(scored.size());
+        for (auto &[program_score, program] : scored) result.push_back(std::move(program));
+        return result;
+    }
+
+    // Single-step rewrites of `state` that are correct on the current example basis, best first.
+    std::vector<Program> neighbors(const Program &state, const PostProcessScorePhase &phase) {
+        const Program base = canonicalize_program(state, oracle.num_inputs());
+        const std::string base_key = program_key(base);
+        BaseSimulation simulation(base, oracle.packed());
+        std::set<std::string> seen;
+        GeneratorContext context{
+            .base = base,
+            .base_key = base_key,
+            .num_inputs = oracle.num_inputs(),
+            .num_outputs = oracle.num_outputs(),
+            .options = options,
+            .profile = profile,
+            .simulation = simulation,
+            .seen = seen,
+            .resynthesis_cache = resynthesis_cache,
+        };
+
+        std::vector<Program> candidates;
+        for (const GeneratorSpec &generator : kGenerators) {
+            GeneratorRun run(context, generator.id);
+            generator.generate(context, run);
+            log(options, 3,
+                "Post-process generator " + std::string(post_process_generator_name(generator.id)) + " proposed " +
+                    std::to_string(run.candidates().size()) + " candidates");
+            std::vector<Program> proposed = run.take_candidates();
+            candidates.insert(candidates.end(), std::make_move_iterator(proposed.begin()),
+                              std::make_move_iterator(proposed.end()));
+        }
+        return best_of(std::move(candidates), phase, options.beam_candidates);
+    }
+
+    // The next beam: the best verified, not yet visited neighbors of `beam`. Candidates are proven best first and
+    // only until the beam is full, so exact (symbolic) verification is not spent on candidates that would be
+    // discarded anyway. Empty when the search space around `beam` is exhausted.
+    std::vector<Program> advance(const std::vector<Program> &beam, const PostProcessScorePhase &phase,
+                                 std::set<std::string> &visited) {
+        for (;;) {
+            const std::size_t basis_generation = oracle.basis_generation();
+            std::vector<Program> candidates;
+            std::set<std::string> proposed;
+            for (const Program &state : beam) {
+                for (Program &candidate : neighbors(state, phase)) {
+                    const std::string key = program_key(candidate);
+                    if (!visited.contains(key) && proposed.insert(key).second) candidates.push_back(std::move(candidate));
                 }
             }
-        }
-        if (next.empty()) break;
-        if (oracle.basis_generation() != scored_gen) {
-            scored_gen = oracle.basis_generation();
-            best_score = score_program(best, num_inputs, oracle.packed(), phase, options.random_seed);
-            start_score = score_program(start, num_inputs, oracle.packed(), phase, options.random_seed);
-        }
-        if (options.logger != nullptr) {
-            options.logger->log(3, "Post-process round " + std::to_string(round + 1) + " generated " +
-                                       std::to_string(next.size()) + " new candidates");
-        }
-        std::vector<ScoredCandidate> scored =
-            score_and_sort_candidates(std::move(next), num_inputs, oracle.packed(), phase, options.random_seed);
-        if (scored.size() > options.beam_width) scored.resize(options.beam_width);
 
-        bool improved = false;
-        if (!scored.empty() && scored.front().score < best_score) {
-            best = scored.front().program;
-            best_score = scored.front().score;
-            improved = true;
+            std::vector<Program> next;
+            for (Program &candidate : best_of(std::move(candidates), phase, 0)) {
+                if (next.size() >= options.beam_width) break;
+                const std::string key = program_key(candidate);
+                visited.insert(key);
+                if (oracle.verify_candidate(candidate, key)) {
+                    if (profile != nullptr) ++profile->post_processing_candidates_verified;
+                    next.push_back(std::move(candidate));
+                } else if (profile != nullptr) {
+                    ++profile->post_processing_candidates_refuted;
+                }
+            }
+            // Refuted candidates leave counterexamples in the basis; if nothing survived, the generators
+            // deserve another look at the same beam with the sharper basis.
+            if (!next.empty() || oracle.basis_generation() == basis_generation) return next;
         }
-        if (improved && options.logger != nullptr) {
-            options.logger->log(2, "Post-process round " + std::to_string(round + 1) + " improved to " +
-                                       std::to_string(best.instrs.size()) + " instructions");
-        }
-        beam.clear();
-        beam.reserve(scored.size());
-        for (auto &item : scored) {
-            beam.push_back(std::move(item.program));
-        }
-        if (options.beam_rounds == 0 && !improved) break;
     }
 
-    return best_score < start_score ? best : start;
-}
+    // Beam search that minimizes the phase's score, starting from `start`.
+    Program run_phase(const Program &start, const PostProcessScorePhase &phase) {
+        Program best = start;
+        std::vector<Program> beam{start};
+        std::set<std::string> visited{program_key(start)};
+        const std::size_t max_rounds =
+            options.beam_rounds == 0 ? std::numeric_limits<std::size_t>::max() : options.beam_rounds;
+
+        for (std::size_t round = 1; round <= max_rounds; ++round) {
+            log(options, 3,
+                "Post-process round " + std::to_string(round) + " starting with beam size " +
+                    std::to_string(beam.size()));
+            beam = advance(beam, phase, visited);
+            if (beam.empty()) break;
+
+            // Scores are compared afresh: simulation-based metrics move when the basis grows.
+            const bool improved = score(beam.front(), phase) < score(best, phase);
+            if (improved) {
+                best = beam.front();
+                log(options, 2,
+                    "Post-process round " + std::to_string(round) + " improved to " +
+                        std::to_string(best.instrs.size()) + " instructions");
+            }
+            if (options.beam_rounds == 0 && !improved) break;
+        }
+        return score(best, phase) < score(start, phase) ? best : start;
+    }
+};
 
 }  // namespace
 
@@ -162,39 +179,30 @@ Program post_process_program(const Program &program, std::span<const Example> ex
                              const PostProcessOptions &options, ProfileData *profile) {
     if (!options.enabled || examples.empty()) return program;
     require_valid_program(program, num_inputs, num_outputs, "post-process input program");
-    if (options.logger != nullptr) {
-        options.logger->log(2, "Post-processing program with " + std::to_string(program.instrs.size()) +
-                                   " input instructions");
-    }
+    log(options, 2,
+        "Post-processing program with " + std::to_string(program.instrs.size()) + " input instructions");
 
     VerificationOracle oracle(examples, num_inputs, num_outputs, options.verifier, profile);
     Program best = canonicalize_program(program, num_inputs);
-    require_valid_program(best, num_inputs, num_outputs, "post-process pruned input program");
-    const std::string best_key = program_key(best);
-    if (!oracle.verify_candidate(best, best_key)) return program;
+    require_valid_program(best, num_inputs, num_outputs, "post-process canonical input program");
+    if (!oracle.verify_candidate(best, program_key(best))) return program;
 
+    Search search{.oracle = oracle, .options = options, .profile = profile, .resynthesis_cache = {}};
     for (std::size_t phase_idx = 0; phase_idx < options.score_phases.size(); ++phase_idx) {
         const PostProcessScorePhase &phase = options.score_phases[phase_idx];
-        if (phase.empty()) {
-            throw std::logic_error("post-process score phase must not be empty");
-        }
-        if (options.logger != nullptr) {
-            options.logger->log(3, "Post-process phase " + std::to_string(phase_idx + 1) + "/" +
-                                       std::to_string(options.score_phases.size()) +
-                                       " metrics=" + score_phase_summary(phase));
-        }
+        if (phase.empty()) throw std::logic_error("post-process score phase must not be empty");
+        log(options, 3,
+            "Post-process phase " + std::to_string(phase_idx + 1) + "/" +
+                std::to_string(options.score_phases.size()) + " metrics=" + score_phase_summary(phase));
         const std::size_t before = best.instrs.size();
-        best = run_score_phase(best, oracle, options, phase, profile);
-        if (best.instrs.size() < before && options.logger != nullptr) {
-            options.logger->log(2, "Post-process phase " + std::to_string(phase_idx + 1) + " reduced program from " +
-                                       std::to_string(before) + " to " + std::to_string(best.instrs.size()) +
-                                       " instructions");
+        best = search.run_phase(best, phase);
+        if (best.instrs.size() < before) {
+            log(options, 2,
+                "Post-process phase " + std::to_string(phase_idx + 1) + " reduced program from " +
+                    std::to_string(before) + " to " + std::to_string(best.instrs.size()) + " instructions");
         }
     }
 
-    if (options.logger != nullptr) {
-        options.logger->log(2, "Post-processing finished with " + std::to_string(best.instrs.size()) +
-                                   " output instructions");
-    }
+    log(options, 2, "Post-processing finished with " + std::to_string(best.instrs.size()) + " output instructions");
     return best;
 }
