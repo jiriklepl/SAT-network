@@ -16,14 +16,6 @@
 #include <utility>
 #include <vector>
 
-namespace {
-
-double elapsed_seconds(std::chrono::steady_clock::time_point start) {
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-}
-
-}  // namespace
-
 BaseSimulation::BaseSimulation(const Program &base, const PackedExamples &packed)
     : base_(base),
       packed_(packed),
@@ -39,7 +31,7 @@ const PackedMask &BaseSimulation::observability(int source) {
 GeneratorRun::GeneratorRun(GeneratorContext &context, PostProcessGenerator generator)
     : context_(context),
       stats_(context.profile == nullptr ? nullptr : &context.profile->generator(generator)),
-      start_(std::chrono::steady_clock::now()) {}
+      start_(Clock::now()) {}
 
 GeneratorRun::~GeneratorRun() {
     if (stats_ != nullptr) stats_->seconds += elapsed_seconds(start_);

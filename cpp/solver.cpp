@@ -30,12 +30,6 @@
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
-double elapsed_seconds(Clock::time_point start) {
-    return std::chrono::duration<double>(Clock::now() - start).count();
-}
-
 // Number of sampled rows that post-processing simulates when the quantified domain is not unrolled.
 constexpr std::size_t kPostProcessBasisSize = 4096;
 

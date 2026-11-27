@@ -10,7 +10,6 @@
 #include <cstdint>
 
 #include <chrono>
-#include <functional>
 #include <map>
 #include <span>
 #include <stdexcept>
@@ -19,12 +18,6 @@
 #include <vector>
 
 namespace {
-
-using Clock = std::chrono::steady_clock;
-
-double elapsed_seconds(Clock::time_point start) {
-    return std::chrono::duration<double>(Clock::now() - start).count();
-}
 
 struct BvKey {
     std::uint64_t value = 0;

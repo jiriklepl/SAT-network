@@ -21,8 +21,6 @@
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
 constexpr unsigned kWidth = 32;  // every integer expression is lowered to a 32-bit signed bit-vector
 
 using Bit = std::pair<z3::expr, z3::expr>;  // (value, care)
@@ -524,13 +522,13 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
         if (profile != nullptr) ++profile->symbolic_verifier_checks;
         if (result == z3::unsat) {
             if (profile != nullptr) {
-                profile->symbolic_verifier_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+                profile->symbolic_verifier_seconds += elapsed_seconds(start);
             }
             return counterexamples;
         }
         if (result != z3::sat) {
             if (profile != nullptr) {
-                profile->symbolic_verifier_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+                profile->symbolic_verifier_seconds += elapsed_seconds(start);
             }
             if (timeout_ms.has_value() && timed_out != nullptr) {
                 *timed_out = true;
@@ -618,7 +616,7 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
     }
 
     if (profile != nullptr) {
-        profile->symbolic_verifier_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+        profile->symbolic_verifier_seconds += elapsed_seconds(start);
         profile->symbolic_counterexamples += counterexamples.size();
     }
     return counterexamples;

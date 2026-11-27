@@ -4,7 +4,14 @@
 #include <cstdint>
 
 #include <array>
+#include <chrono>
 #include <string_view>
+
+using Clock = std::chrono::steady_clock;
+
+inline double elapsed_seconds(Clock::time_point start) {
+    return std::chrono::duration<double>(Clock::now() - start).count();
+}
 
 // Post-process candidate generators, in the order in which they run.
 enum class PostProcessGenerator : std::uint8_t {

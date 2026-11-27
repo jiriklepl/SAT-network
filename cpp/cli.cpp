@@ -29,12 +29,6 @@
 
 namespace {
 
-using Clock = std::chrono::steady_clock;
-
-double elapsed_seconds(Clock::time_point start) {
-    return std::chrono::duration<double>(Clock::now() - start).count();
-}
-
 [[noreturn]] void usage_error(const std::string &message) {
     throw std::runtime_error(message);
 }

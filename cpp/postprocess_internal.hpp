@@ -7,7 +7,6 @@
 
 #include <cstddef>
 
-#include <chrono>
 #include <map>
 #include <optional>
 #include <set>
@@ -108,7 +107,7 @@ public:
 private:
     GeneratorContext &context_;
     GeneratorProfile *stats_ = nullptr;
-    std::chrono::steady_clock::time_point start_;
+    Clock::time_point start_;
     std::vector<Program> candidates_;
     bool timeout_recorded_ = false;
 
