@@ -1,28 +1,15 @@
-# C++ TODOs
+# C++ Implementation Status & Roadmap
 
-## Near Term
+## Ongoing C++ Maintenance & UX
 
-- Optionally add sanitizer CI coverage once local sanitizer runs are stable enough.
-- Add macOS CI once the Linux C++ baseline is stable.
-
-## Dataset Parity
-
-- Add more compact fixture configs when new parametric datasets are introduced.
-- Keep `--dump-dataset` stable enough for fixture-based regression tests.
-
-## Solver Feature Parity
-
-- Keep quantified synthesis deferred until the explicit-example path is fully stable.
-- Maintain Python-compatible multi-phase post-process scoring as new metrics or candidate generators are added.
-
-## Post-Processing Port
-
-- Extend mask-only simplification coverage as new algebraic opportunities are found.
-- Add fixtures that compare Python and C++ post-processed program behavior, not textual identity.
-- Maintain the modular candidate generator layout as additional Python-only strategies are evaluated.
-
-## Developer UX
-
-- Add dependency setup notes for common Linux/macOS environments.
-- Add formatting/linting guidance if the C++ surface keeps growing.
-- Keep `cpp/README.md` current as module boundaries change.
+### Solver & Post-Processing Enhancements
+- [ ] Support non-bitvector quantified theories (unbounded integers, arrays) if required by future domains.
+- [ ] Associative sharing generator: re-associate chains of one operator so that sub-terms are shared between
+      different chains (common-pair extraction, as in XOR-network minimization). This is the one kind of rewrite
+      that neither single-gate replacement nor rooted resynthesis windows can reach.
+- [ ] Observability don't-cares for resynthesis windows with several visible instructions (they are currently
+      reproduced exactly; compatible don't-cares would have to be computed jointly).
+- [ ] Cheaper refutations for large resynthesis windows (6+ instructions): stronger gate-count lower bounds and
+      cache keys that are canonical under input permutation.
+- [ ] A portfolio driver for post-processing: results still vary by an instruction or two with `--seed`,
+      `--post-process-beam-width` and the patience options, so run several configurations and keep the best.

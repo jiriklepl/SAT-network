@@ -12,10 +12,12 @@ For quantified specifications with large or unmaterialized domains, it features 
 
 ```bash
 sudo apt-get update
-sudo apt-get install -y cmake ninja-build g++-15 libz3-dev libboost-all-dev
+sudo apt-get install -y cmake ninja-build g++-15 libz3-dev
 ```
 
 (GCC 14+/15+ or Clang 18+/22+ with C++23/26 support is recommended.)
+
+CMake finds the system Z3 and fetches `nlohmann/json`, `cxxopts`, `Catch2` and Boost with `FetchContent`. Only the header-only `dynamic_bitset` of Boost is used, so the build never compiles a Boost library.
 
 ## Build
 
@@ -30,7 +32,7 @@ Available presets in `CMakePresets.json`:
 - `release-with-debug-info`: `-O3 -g -DNDEBUG` build in `build/release-with-debug-info`
 - `release`: `-O3 -DNDEBUG` production build in `build/release`
 
-CMake finds system Z3 and Boost (`boost/dynamic_bitset.hpp`) and fetches `nlohmann/json`, `cxxopts`, and `Catch2` with `FetchContent`.
+Project targets are compiled with `-Wall -Wextra -Wpedantic` (`-D SAT_SYNTH_ENABLE_WARNINGS=OFF` turns that off).
 
 For local sanitizer validation with AddressSanitizer and UndefinedBehaviorSanitizer:
 
@@ -128,14 +130,21 @@ When the total domain size exceeds `--max-materialized-examples` (default `65536
 - `datasets.*`: loader and evaluator for declarative dataset config files in `cpp/datasets/*.json`.
 - `datasets/*.json`: declarative quantified dataset definitions.
 - `quantified_spec.hpp`: declarative AST for quantified domains, predicates, and basis seeds.
-- `symbolic_verifier.*`: Z3 QF_BV symbolic miter verification, counterexample extraction, and candidate checking.
-- `program.*`: program/data model, operator table, text emission, and packed verifier.
-- `postprocess.*`: post-processing beam orchestration and public options.
-- `postprocess_common.*`, `postprocess_mask.*`, `postprocess_resynthesis.*`:
-  scoring, shared candidate utilities, mask-only simplification, and local SAT
-  resynthesis.
+- `symbolic_verifier.*`: Z3 QF_BV symbolic miter verification, counterexample extraction, and the candidate
+  verification oracle (packed simulation first, symbolic proof second).
+- `program.*`: program/data model, operator table, invariant checks, text/BLIF/C++ emission, and packed verifier.
+- `mask.*`: bit-packed example masks.
+- `analysis.*`: program analyses shared by scoring and the candidate generators (depths, cones, fanouts,
+  transitive fanout, observability masks, ...).
+- `assumptions.*`: `--assume` file parsing.
 - `encoding.*`: Z3 structure/example encoding, solver construction, and model extraction.
 - `solver.*`: solver orchestration, CEGIS, batching, timing, and verification result packaging.
+- `postprocess.*`: post-processing options and the beam search.
+- `postprocess_canonical.cpp`: canonical program form and program identity.
+- `postprocess_score.cpp`: score metrics.
+- `postprocess_common.cpp`, `postprocess_generators.cpp`, `postprocess_resynthesis.cpp`: candidate generators
+  and their shared infrastructure (see [Post-processing](#post-processing)).
+- `sat_synth_codegen.cpp`: C++/CUDA rule generator (see [Generate C++ Rules](#generate-c-rules)).
 - `tests/`: modular Catch2 unit and end-to-end CLI integration tests (`integration_tests.cpp`).
 
 ## Run
@@ -152,6 +161,7 @@ build/release/sat_synth_cpp --config path/to/config.json --output-blif
 build/release/sat_synth_cpp --config path/to/config.json --post-process --post-process-resynthesis-maxnodes 5
 build/release/sat_synth_cpp --config path/to/config.json --post-process --post-process-score 'program-length;max-output-depth,operator-cost'
 build/release/sat_synth_cpp --config path/to/config.json --post-process --post-process-replace-patience 50
+build/release/sat_synth_cpp --config path/to/config.json --post-process --post-process-plateau-rounds 0 --post-process-beam-width 4
 build/release/sat_synth_cpp --config path/to/config.json -vv
 build/release/sat_synth_cpp --config path/to/config.json --profile
 build/release/sat_synth_cpp --list-datasets
@@ -164,15 +174,65 @@ T0: XOR(I0, I1)
 OUT0: T0
 ```
 
-Assumption files use the same text format. Blank lines and lines starting with `#` are ignored. Use `--assume -` to read assumptions from stdin.
+Assumption files use the same text format. Blank lines and lines starting with `#` are ignored. Use `--assume -` to read assumptions from stdin. An assumption states what an instruction computes, so its operands may come in either order. When the assumptions spell out the whole program (every instruction and every output), the program is checked against the dataset directly, without building a solver query; this is the intended way to verify or post-process an existing program.
 
 Human-readable progress logs go to stderr. By default, the solver prints high-level lifecycle messages. Use `-v`/`--verbose` for detailed solver progress and repeat it, for example `-vv`, for trace-level batch and post-processing round summaries. `--quiet` suppresses these progress logs but does not suppress errors or `--profile`.
 
-`--profile` prints phase timings and counters to stderr. It covers dataset generation, structure encoding, example packing/encoding, Z3 solve time, model extraction, post-processing, per-generator post-processing counters, packed verification, symbolic verification, and Z3 bit-vector literal cache hits/misses.
+`--profile` prints phase timings and counters to stderr. It covers dataset generation, structure encoding, example packing/encoding, Z3 solve time, model extraction, post-processing (per candidate generator: time, rewrites considered, candidates materialized and accepted, timeouts), packed verification, symbolic verification, and Z3 bit-vector literal cache hits/misses.
 
-`--post-process` runs deterministic simplifications after model extraction and before text or BLIF emission. It can remove unreachable instructions, redirect equivalent masks to earlier sources, apply simple `AND`/`OR`/`XOR` algebra, and simplify output selectors under don't-care masks. It also tries structural regrouping/bypass generators, deterministic  eplacement search, and local SAT resynthesis for closed one-fanout windows. Use `--post-process-replace-patience`, `--post-process-resynthesis-maxnodes`, `--post-process-resynthesis-patience`, and `--generator-timeout` to control that search.
+## Post-processing
 
-`--post-process-score` selects lexicographic score metrics. Separate metrics in one phase with commas and phases with semicolons. Prefix a metric with `-` for descending order. Supported metrics are `program-length`, `output-depth`, `max-output-depth`, `sum-output-depth`, `total-node-depth`, `total-tree-size`, `operator-cost`, `xor-count`, `output-cone-size`, `max-output-cone-size`, `sum-output-cone-size`, `fanout`, `max-fanout`, `sum-fanout`, `one-fanout-count`, `independent-pairs`, `entropy`, and `random`. The C++ `random` metric is deterministic for a fixed `--seed`.
+`--post-process` shortens a correct program by local search after model extraction and before text or BLIF emission. It needs no instruction budget to spare: a typical use is to start from a known circuit.
+
+```bash
+python3 build_assumptions.py --dataset maze --output maze.assume
+# --instructions is the `required-instructions` value from the header of maze.assume
+build/release/sat_synth_cpp --dataset maze --instructions 62 --assume maze.assume --post-process
+```
+
+### Search
+
+Each round derives single-step rewrites (*candidates*) of the programs in the beam, scores them, and moves to the best `--post-process-beam-width` of them (default 1), also when none of them beats the best program found so far. No rewrite makes a program longer, so with the default score such a round is a sideways step onto different programs of the same length, and these steps are what leads out of local optima. The result is the best program seen. A score phase ends when
+
+- every neighbor has been visited,
+- `--post-process-plateau-rounds` consecutive rounds brought no improvement of the score metrics (default 32, `0` for no limit), or
+- `--post-process-beam-rounds` rounds have run (default `0`, no limit).
+
+`--post-process-beam-candidates` caps the candidates kept per generator and beam state, and `--generator-timeout` caps the time each generator spends per beam state.
+
+Generators only guarantee that a candidate is correct on the example basis. For materialized datasets that is the whole truth table. For quantified datasets that are solved symbolically, the basis is the CEGIS basis plus 4096 sampled rows, and the search proves candidates with the symbolic verifier best first and only until the beam is full; counterexamples of refuted candidates join the basis.
+
+### Candidate generators
+
+All generators are driven by two analyses of the current program on the example basis (`analysis.hpp`): the value of every source, and its *observability mask*, the examples on which complementing that source changes a cared-for output. A rewrite may change the value of a source wherever it is not observable.
+
+| Generator | Rewrite | Effect |
+| --- | --- | --- |
+| `substitution` | Reroute every use of an instruction to another existing source (earlier or later) that agrees with it wherever it is observable. | Removes the instruction and everything only it kept alive. Covers merging of equivalent sources, constants, and every algebraic identity whose result already exists (idempotence, absorption, XOR cancellation, ...). |
+| `output_select` | Point one output at an earlier source that matches it on the cared-for examples. | Sideways unless the old source dies; makes the old source less observable for later rounds. |
+| `replacement` | Recompute one instruction as a different gate over two existing sources. Alternatives are tried in seeded random order; `--post-process-replace-patience` bounds how many are kept per instruction. | Shrinks the program when the old operands die, and otherwise supplies the sideways steps. |
+| `resynthesis` | Exact SAT synthesis of a *window* with one instruction less. A window is a group of up to `--post-process-resynthesis-maxnodes` connected instructions of which only the root is read by other instructions. `--post-process-resynthesis-patience` bounds the windows replaced per beam state. | The only generator that rewrites several instructions at once. |
+
+Resynthesis specifies a window by a truth table over the distinct input patterns that occur on the basis, not over all examples: patterns that never occur are free, and a window with a single visible instruction is only constrained where that instruction is observable. Windows whose function provably needs more gates (a count of essential inputs) are skipped without a solver query, and answers are cached by window function for the whole run.
+
+### Score metrics
+
+`--post-process-score` selects lexicographic score metrics; smaller is better. Separate metrics in one phase with commas and phases with semicolons, and prefix a metric with `-` to maximize it. For example `'program-length;max-output-depth,operator-cost'` first minimizes the length and then, starting from that result, the depth with operator cost as a tie-breaker.
+
+| Metric | Value |
+| --- | --- |
+| `program-length` | Number of instructions. |
+| `max-output-depth`, `sum-output-depth`, `output-depth` | Longest path to an output: the maximum, the sum, or the per-output profile in output order. |
+| `total-node-depth` | Sum of the depths of all instructions. |
+| `total-tree-size` | Sum over all instructions of the size of their fully expanded expression tree. |
+| `operator-cost`, `xor-count` | Instructions weighted by operator (XOR counts 2, AND/OR 1), or just the number of XORs. |
+| `max-output-cone-size`, `sum-output-cone-size`, `output-cone-size` | Instructions in the transitive fan-in of an output: maximum, sum, or per-output profile. |
+| `max-fanout`, `sum-fanout`, `fanout`, `one-fanout-count` | Uses of an instruction by instructions and outputs: maximum, sum, the profile sorted from the largest value down, or the number of instructions used exactly once. |
+| `independent-pairs` | Pairs of instructions of which neither depends on the other (usually maximized: `-independent-pairs`). |
+| `entropy` | Entropy of the pooled instruction values over all examples. |
+| `random` | A pseudo-random value that is deterministic for a fixed program and `--seed`; useful as a tie-breaker that diversifies sideways steps. |
+
+Ties between equally scored programs are broken deterministically by the canonical program text.
 
 ## Generate C++ Rules
 

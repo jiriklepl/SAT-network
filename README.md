@@ -34,6 +34,9 @@ cmake --build --preset release -j
 # Use a custom config and override instruction budget
 ./build/release/sat_synth_cpp --config path/to/dataset.json --instructions 12
 
+# Shorten the synthesized program by local search (see cpp/README.md, "Post-processing")
+./build/release/sat_synth_cpp --dataset gol --post-process
+
 # Run native Catch2 unit & integration tests
 ctest --test-dir build/release --output-on-failure
 ```
@@ -47,5 +50,5 @@ python3 build_assumptions.py --dataset life-compressed --output /tmp/life-compre
 ./build/release/sat_synth_cpp --dataset life-compressed --instructions 28 --assume /tmp/life-compressed.assume --post-process
 ```
 
-`build_assumptions.py` emits a complete program in the `--assume` file format accepted by `sat_synth_cpp` (and legacy `main.py`).
+`build_assumptions.py` emits a complete program in the `--assume` file format accepted by `sat_synth_cpp` (and legacy `main.py`). A complete assumed program is checked against the dataset directly, without a solver query, so this is also the way to verify or post-process a program you already have.
 The default `circuit` strategy uses generated gate networks for supported cellular automata datasets and falls back to exact DNF for other datasets. Use `--strategy dnf` to force the truth-table construction. If the header reports `required-instructions`, pass that value with `--instructions` when it differs from the dataset default.
