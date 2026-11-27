@@ -9,7 +9,7 @@
 #include <string>
 #include <vector>
 
-TEST_CASE("program source formatting and text emission match Python format") {
+TEST_CASE("program source formatting and text emission") {
     REQUIRE(format_source(0, 2) == "1");
     REQUIRE(format_source(1, 2) == "I0");
     REQUIRE(format_source(2, 2) == "I1");

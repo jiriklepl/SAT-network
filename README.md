@@ -2,7 +2,7 @@
 
 This repository synthesizes and optimizes straight-line (SSA-style) boolean logic programs using Z3 (`sat_synth_cpp`).
 
-> **Note:** The C++ implementation (`sat_synth_cpp`, documented in [`cpp/README.md`](cpp/README.md)) supersedes `main.py`, which is now deprecated.
+The solver and post-processor are documented in [`cpp/README.md`](cpp/README.md).
 
 ## Datasets & CLI
 
@@ -50,5 +50,5 @@ python3 build_assumptions.py --dataset life-compressed --output /tmp/life-compre
 ./build/release/sat_synth_cpp --dataset life-compressed --instructions 28 --assume /tmp/life-compressed.assume --post-process
 ```
 
-`build_assumptions.py` emits a complete program in the `--assume` file format accepted by `sat_synth_cpp` (and legacy `main.py`). A complete assumed program is checked against the dataset directly, without a solver query, so this is also the way to verify or post-process a program you already have.
+`build_assumptions.py` emits a complete program in the `--assume` file format accepted by `sat_synth_cpp`. A complete assumed program is checked against the dataset directly, without a solver query, so this is also the way to verify or post-process a program you already have.
 The default `circuit` strategy uses generated gate networks for supported cellular automata datasets and falls back to exact DNF for other datasets. Use `--strategy dnf` to force the truth-table construction. If the header reports `required-instructions`, pass that value with `--instructions` when it differs from the dataset default.

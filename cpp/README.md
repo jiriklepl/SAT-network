@@ -1,6 +1,6 @@
 # C++ Core Solver (`sat_synth_cpp`)
 
-`sat_synth_cpp` is the primary C++ solver and post-processor for straight-line (SSA) boolean program synthesis, superseding the legacy `main.py` implementation.
+`sat_synth_cpp` is the solver and post-processor for straight-line (SSA) boolean program synthesis.
 
 It supports declarative JSON configs with explicit examples or first-order quantified specifications, as well as built-in datasets selected by config `type` or `--dataset`.
 
@@ -44,7 +44,7 @@ ctest --test-dir build/debug-sanitize --output-on-failure
 
 ## Authoring Declarative JSON Datasets
 
-Declarative JSON dataset configurations (in `cpp/datasets/*.json` or passed via `--config`) are the official replacement for legacy Python dataset plugins (`dataset_plugins/*.py`).
+Datasets are declarative JSON configurations, either built in (`cpp/datasets/*.json`) or passed via `--config`.
 
 A dataset config can either provide explicit `examples` or a declarative quantified specification (`forall` + `inputs` + `outputs`):
 
@@ -251,4 +251,10 @@ The generator supports Life/GoL, Maze, Brian, Fire, Wire, Excitable, and Cyclic,
 ctest --test-dir build/debug --output-on-failure
 ```
 
-By default, CTest runs the native Catch2 test suite (`cpp_unit_tests`), which includes unit tests for all modules as well as end-to-end CLI integration tests (`cpp/tests/integration_tests.cpp`), with zero Python runtime dependency.
+By default, CTest runs the native Catch2 test suite (`cpp_unit_tests`), which includes unit tests for all modules as well as end-to-end CLI integration tests (`cpp/tests/integration_tests.cpp`).
+
+The only Python left in the repository is the assumption builder, which has its own standard-library tests:
+
+```bash
+python3 -m unittest test_build_assumptions
+```

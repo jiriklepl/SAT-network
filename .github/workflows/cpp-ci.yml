@@ -50,3 +50,6 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure
+
+      - name: Test the assumption builder
+        run: python3 -m unittest test_build_assumptions

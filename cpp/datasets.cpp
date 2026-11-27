@@ -849,7 +849,7 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
 }
 
 template <typename Visit>
-// Calls `visit` with `scratch` set to every quantifier assignment, in the order used by the Python plugins.
+// Calls `visit` with `scratch` set to every quantifier assignment; the first quantifier varies slowest.
 void for_each_point(const QuantifiedSpec &spec, EvalEnv &scratch, const Visit &visit) {
     const auto run = [&spec, &visit, &scratch](this const auto &self, std::size_t q_idx) -> void {
         if (q_idx == spec.quantifiers.size()) {
