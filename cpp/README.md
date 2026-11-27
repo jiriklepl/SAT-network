@@ -17,7 +17,7 @@ sudo apt-get install -y cmake ninja-build g++-15 libz3-dev
 
 (GCC 14+/15+ or Clang 18+/22+ with C++23/26 support is recommended.)
 
-CMake finds the system Z3 and fetches `nlohmann/json`, `cxxopts`, `Catch2` and Boost with `FetchContent`. Only the header-only `dynamic_bitset` of Boost is used, so the build never compiles a Boost library.
+CMake finds the system Z3 and fetches `nlohmann/json`, `cxxopts` and `Catch2` with `FetchContent`. Of Boost only the header-only `dynamic_bitset` is used, so the build fetches just that library and the seven Boost libraries its headers include; a configured build directory stays under 50 MB.
 
 ## Build
 
