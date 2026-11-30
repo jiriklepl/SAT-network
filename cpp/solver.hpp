@@ -24,6 +24,9 @@ struct SolveOptions {
     std::string solver = "simple-tactic";
     EncodingOptions encoding;
     Assumptions assumptions;
+    // Programs consist of three-input lookup tables instead of two-input gates: for the solver, for the
+    // assumptions and for post-processing. The result names AND, XOR and OR where a table computes one of them.
+    bool lut3 = false;
     std::optional<std::size_t> batch_size;
     bool do_all = false;
     bool cegis = false;

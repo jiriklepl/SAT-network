@@ -132,7 +132,8 @@ When the total domain size exceeds `--max-materialized-examples` (default `65536
 - `quantified_spec.hpp`: declarative AST for quantified domains, predicates, and basis seeds.
 - `symbolic_verifier.*`: Z3 QF_BV symbolic miter verification, counterexample extraction, and the candidate
   verification oracle (packed simulation first, symbolic proof second).
-- `program.*`: program/data model, operator table, invariant checks, text/BLIF/C++ emission, and packed verifier.
+- `program.*`: program/data model, operator table, lookup tables and their normal form, invariant checks,
+  text/BLIF/C++ emission, and packed verifier.
 - `mask.*`: bit-packed example masks.
 - `analysis.*`: program analyses shared by scoring and the candidate generators (depths, cones, fanouts,
   transitive fanout, observability masks, ...).
@@ -162,6 +163,7 @@ build/release/sat_synth_cpp --config path/to/config.json --post-process --post-p
 build/release/sat_synth_cpp --config path/to/config.json --post-process --post-process-score 'program-length;max-output-depth,operator-cost'
 build/release/sat_synth_cpp --config path/to/config.json --post-process --post-process-replace-patience 50
 build/release/sat_synth_cpp --config path/to/config.json --post-process --post-process-plateau-rounds 0 --post-process-beam-width 4
+build/release/sat_synth_cpp --dataset adder --instructions 2 --lut3
 build/release/sat_synth_cpp --config path/to/config.json -vv
 build/release/sat_synth_cpp --config path/to/config.json --profile
 build/release/sat_synth_cpp --list-datasets
@@ -173,6 +175,8 @@ The emitted program uses the text format:
 T0: XOR(I0, I1)
 OUT0: T0
 ```
+
+With `--lut3`, an instruction may also be a lookup table, `T0: LUT3(0x96, I0, I1, I2)`, see [Three-input lookup tables](#three-input-lookup-tables).
 
 Assumption files use the same text format. Blank lines and lines starting with `#` are ignored. Use `--assume -` to read assumptions from stdin. An assumption states what an instruction computes, so its operands may come in either order. When the assumptions spell out the whole program (every instruction and every output), the program is checked against the dataset directly, without building a solver query; this is the intended way to verify or post-process an existing program.
 
@@ -245,6 +249,39 @@ done
 
 One such run costs about as much as a default run.
 
+## Three-input lookup tables
+
+`--lut3` changes what an instruction is: a lookup table over three sources instead of a two-input AND, XOR or OR. That is the instruction that a GPU executes (`lop3`) and that AVX-512 has as `vpternlog`, and a program of lookup tables is roughly half as long as one of gates. Without the option, the solver never produces a lookup table and `--assume` refuses a program that contains one.
+
+```text
+T0: LUT3(0x96, I0, I1, I2)
+T1: LUT3(0xe8, I0, I1, I2)
+OUT0: T0
+OUT1: T1
+```
+
+This is a full adder. The first argument is the table: for the values `a`, `b`, `c` of the three sources, in the order in which they are written, the result is bit `a << 2 | b << 1 | c` of the table, as in `lop3` and `vpternlog`. So `0x96` is the parity of the three sources and `0xe8` their majority. A table that depends on fewer than three sources has the constant `1` in its first slots: `LUT3(0x44, 1, I0, I1)` is `I0 and not I1`.
+
+A result is printed with as few lookup tables as it needs: a table that computes AND, XOR or OR of two sources is written as that gate, and a complement as `XOR(1, x)`. A program in which nothing else occurs is therefore also a program without `--lut3`. `--assume` takes both spellings.
+
+With `--lut3`,
+
+- the solver chooses three sources and a table for every instruction (`--force-ordered`, `--force-useful`, `--encode-boolean` and `--balanced-select` apply as they do to gates);
+- `--post-process` first rewrites the program into lookup tables, one per gate, and then shortens that. `substitution` and `output_select` work as before. `replacement` recomputes an instruction as a table over any one to three existing sources that determine its value wherever it is observable, which also merges an instruction into the instruction that reads it. `resynthesis` synthesizes windows of lookup tables, and its lower bound is halved, since a table connects three sources. Such windows are harder to decide than windows of gates, so `--post-process-resynthesis-maxnodes` defaults to 4 instead of 5;
+- a complemented source, a copy and a constant cost nothing as operands of a lookup table, so the canonical form folds them into the tables that read them. A complement stays an instruction only where an output needs it;
+- `program-length` counts lookup tables. `operator-cost` counts every table as 1 and `xor-count` counts none of them;
+- `--output-blif` writes a table as the rows that it maps to one.
+
+To shorten a known circuit into lookup tables, start from the circuit of gates:
+
+```bash
+build/release/sat_synth_cpp --dataset gol --instructions 28 --assume gol.assume --post-process --lut3
+```
+
+This turns the 28 gates of Life over neighbor counts into 6 lookup tables in a quarter of a minute; the search among gates ends with 14 gates, which fit into 7 to 9 tables. The benchmark circuits of 24 to 73 gates take up to a minute and a half. `--post-process-resynthesis-maxnodes 3` is twenty times faster and ends one table above in about half of the cases (with 7 for Life). The result depends on the path of the search more than it does for gates, so several seeds with `--post-process-score program-length,random` pay off: on those circuits, the best of four such runs is another table shorter in five cases of eleven, though each of them runs several times longer.
+
+Synthesis from scratch is slow beyond a handful of lookup tables (five minutes for a Life of seven), so post-processing a circuit is the way to larger programs.
+
 ## Generate C++ Rules
 
 `sat_synth_codegen` verifies an existing program against a supported cellular automaton dataset and emits an inlinable C++/CUDA header operating on whole bit planes:
@@ -255,6 +292,8 @@ build/release/sat_synth_codegen --dataset gol --program path/to/program.txt --na
 ```
 
 The generator supports Life/GoL, Maze, Brian, Fire, Wire, Excitable, and Cyclic, including their compressed dataset variants. Use `--states N` for parameterized Excitable or Cyclic programs. Verification uses all materialized examples or the symbolic verifier for larger quantified domains. The output preserves AND/XOR/OR gates and can be evaluated on 32- or 64-bit words; the constant `1` means an all-ones word.
+
+A program with [lookup tables](#three-input-lookup-tables) needs no option here. Each table becomes a call of `lut3<table, Word>`, which the header defines: for CUDA device code it is the `lop3` instruction (two of them for a 64-bit word), and everywhere else a sum of the rows of the table, which is left to the compiler.
 
 ## Test
 

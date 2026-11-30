@@ -28,7 +28,9 @@ std::vector<int> source_depths(const Program &program, int num_inputs) {
     std::vector<int> depths(at(num_inputs) + 1, 0);
     depths.reserve(source_count(program, num_inputs));
     for (const Instruction &instr : program.instrs) {
-        depths.push_back(std::max(depths[at(instr.s1)], depths[at(instr.s2)]) + 1);
+        int deepest = 0;
+        for (const int operand : operands(instr)) deepest = std::max(deepest, depths[at(operand)]);
+        depths.push_back(deepest + 1);
     }
     return depths;
 }
@@ -37,7 +39,9 @@ std::vector<double> source_tree_sizes(const Program &program, int num_inputs) {
     std::vector<double> sizes(at(num_inputs) + 1, 0.0);
     sizes.reserve(source_count(program, num_inputs));
     for (const Instruction &instr : program.instrs) {
-        sizes.push_back(sizes[at(instr.s1)] + sizes[at(instr.s2)] + 1.0);
+        double size = 1.0;
+        for (const int operand : operands(instr)) size += sizes[at(operand)];
+        sizes.push_back(size);
     }
     return sizes;
 }
@@ -61,8 +65,7 @@ std::vector<int> output_cone_sizes(const Program &program, int num_inputs) {
             if (visited[idx]) continue;
             visited[idx] = true;
             ++cone_size;
-            to_visit.push_back(program.instrs[idx].s1);
-            to_visit.push_back(program.instrs[idx].s2);
+            for (const int operand : operands(program.instrs[idx])) to_visit.push_back(operand);
         }
         sizes.push_back(cone_size);
     }
@@ -76,8 +79,7 @@ std::vector<int> instruction_fanouts(const Program &program, int num_inputs) {
         if (is_temp_source(source, num_inputs, length)) ++fanouts[at(temp_index_from_source(source, num_inputs))];
     };
     for (const Instruction &instr : program.instrs) {
-        count_use(instr.s1);
-        count_use(instr.s2);
+        for (const int operand : operands(instr)) count_use(operand);
     }
     for (const int output : program.outputs) {
         count_use(output);
@@ -89,9 +91,10 @@ std::vector<std::vector<int>> source_users(const Program &program, int num_input
     std::vector<std::vector<int>> users(source_count(program, num_inputs));
     for (std::size_t idx = 0; idx < program.instrs.size(); ++idx) {
         const int user = temp_source(static_cast<int>(idx), num_inputs);
-        const Instruction &instr = program.instrs[idx];
-        users[at(instr.s1)].push_back(user);
-        if (instr.s2 != instr.s1) users[at(instr.s2)].push_back(user);
+        for (const int operand : operands(program.instrs[idx])) {
+            std::vector<int> &readers = users[at(operand)];
+            if (readers.empty() || readers.back() != user) readers.push_back(user);
+        }
     }
     return users;
 }
@@ -102,8 +105,8 @@ std::vector<bool> transitive_fanout(const Program &program, int num_inputs, int 
     // Instructions only read earlier sources, so nothing before `source` can depend on it.
     const std::size_t first = source <= num_inputs ? 0 : at(temp_index_from_source(source, num_inputs)) + 1;
     for (std::size_t idx = first; idx < program.instrs.size(); ++idx) {
-        const Instruction &instr = program.instrs[idx];
-        if (depends[at(instr.s1)] || depends[at(instr.s2)]) {
+        const Operands sources = operands(program.instrs[idx]);
+        if (std::ranges::any_of(sources, [&](int operand) { return depends[at(operand)]; })) {
             depends[at(temp_source(static_cast<int>(idx), num_inputs))] = true;
         }
     }
@@ -115,8 +118,7 @@ int independent_instruction_pairs(const Program &program, int num_inputs) {
     std::vector<boost::dynamic_bitset<>> fan_in(length, boost::dynamic_bitset<>(length));
     int independent = 0;
     for (std::size_t idx = 0; idx < length; ++idx) {
-        const Instruction &instr = program.instrs[idx];
-        for (const int source : {instr.s1, instr.s2}) {
+        for (const int source : operands(program.instrs[idx])) {
             if (!is_temp_source(source, num_inputs, static_cast<int>(length))) continue;
             const auto dependency = at(temp_index_from_source(source, num_inputs));
             fan_in[idx].set(dependency);
@@ -160,9 +162,9 @@ PackedMask observability_mask(const Program &program, const PackedExamples &pack
     const std::size_t first = source <= num_inputs ? 0 : at(temp_index_from_source(source, num_inputs)) + 1;
     for (std::size_t idx = first; idx < program.instrs.size(); ++idx) {
         const Instruction &instr = program.instrs[idx];
-        if (!changed[at(instr.s1)] && !changed[at(instr.s2)]) continue;
+        if (std::ranges::none_of(operands(instr), [&](int operand) { return changed[at(operand)]; })) continue;
         const auto target = at(temp_source(static_cast<int>(idx), num_inputs));
-        PackedMask updated = apply_operator_mask(instr.op, value(instr.s1), value(instr.s2));
+        PackedMask updated = apply_instruction_mask(instr, value(instr.s1), value(instr.s2), value(instr.s3));
         if (updated == values[target]) continue;
         flipped[target] = std::move(updated);
         changed[target] = true;

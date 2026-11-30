@@ -15,7 +15,10 @@
 #include <cstdint>
 
 #include <algorithm>
+#include <array>
+#include <optional>
 #include <random>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -49,6 +52,105 @@ int source_count(const Program &program, int num_inputs) {
     return temp_source(static_cast<int>(program.instrs.size()), num_inputs);
 }
 
+// The lookup table over `sources` that equals `current` wherever `care` is set, if `sources` determine `current`
+// there. Rows that never occur under `care` are free; they are chosen so that the table depends on as few of the
+// sources as possible, and the result is normalized.
+std::optional<Instruction> lookup_table_for(const std::array<int, kLutOperands> &sources, BaseSimulation &simulation,
+                                            const PackedMask &current, const PackedMask &care) {
+    const std::array<std::span<const std::uint64_t>, kLutOperands> words{
+        simulation.value(sources[0]).words(), simulation.value(sources[1]).words(),
+        simulation.value(sources[2]).words()};
+    const auto current_words = current.words();
+    const auto care_words = care.words();
+    int ones = 0;   // rows on which `current` is set somewhere
+    int zeros = 0;  // rows on which `current` is clear somewhere
+    for (std::size_t idx = 0; idx < current_words.size(); ++idx) {
+        if (care_words[idx] == 0) continue;
+        for (int row = 0; row < kLutRows; ++row) {
+            const std::uint64_t occurs = care_words[idx] & ((row & 4) != 0 ? words[0][idx] : ~words[0][idx]) &
+                                         ((row & 2) != 0 ? words[1][idx] : ~words[1][idx]) &
+                                         ((row & 1) != 0 ? words[2][idx] : ~words[2][idx]);
+            if ((occurs & current_words[idx]) != 0) ones |= 1 << row;
+            if ((occurs & ~current_words[idx]) != 0) zeros |= 1 << row;
+        }
+        if ((ones & zeros) != 0) return std::nullopt;
+    }
+
+    int table = ones;
+    int fixed = ones | zeros;
+    for (int slot = kLutOperands - 1; slot >= 0; --slot) {
+        // The table can ignore this operand if no two fixed rows that differ only in it disagree.
+        const int bit = lut_slot_bit(slot);
+        bool ignorable = true;
+        for (int row = 0; row < kLutRows; ++row) {
+            const int other = row ^ bit;
+            if (((fixed >> row) & 1) != 0 && ((fixed >> other) & 1) != 0 &&
+                ((table >> row) & 1) != ((table >> other) & 1)) {
+                ignorable = false;
+            }
+        }
+        if (!ignorable) continue;
+        for (int row = 0; row < kLutRows; ++row) {
+            const int other = row ^ bit;
+            if (((fixed >> row) & 1) == 0 || ((fixed >> other) & 1) != 0) continue;
+            table |= ((table >> row) & 1) << other;
+            fixed |= 1 << other;
+        }
+    }
+    return normalize_lut({.op = kOpLut, .s1 = sources[0], .s2 = sources[1], .s3 = sources[2], .table = table});
+}
+
+// Replacement among lookup tables: recompute one instruction as a table over up to three existing sources that
+// determine its value wherever it is observable. This also merges an instruction into its reader, since the
+// reader is determined by the operands of both, and turns a complemented copy of a source into that source.
+void generate_lookup_table_replacements(GeneratorContext &context, GeneratorRun &run) {
+    const Program &base = context.base;
+    const int num_inputs = context.num_inputs;
+    const int sources = source_count(base, num_inputs);
+    const std::size_t patience = context.options.replace_patience;
+    BaseSimulation &simulation = context.simulation;
+    const ProgramDag base_dag = to_dag(base, num_inputs);
+
+    for (std::size_t instr_idx = 0; instr_idx < base.instrs.size() && !run.done(); ++instr_idx) {
+        const int target = temp_source(static_cast<int>(instr_idx), num_inputs);
+        const Instruction current = normalize_lut(base.instrs[instr_idx]);
+        const std::vector<bool> depends_on_target = transitive_fanout(base, num_inputs, target);
+
+        // Every set of one to three sources, as a lookup table with the constant in its unused slots.
+        std::vector<int> available{kSourceConstantOne};
+        for (int source = 1; source < sources; ++source) {
+            if (!depends_on_target[static_cast<std::size_t>(source)]) available.push_back(source);
+        }
+        std::vector<std::array<int, kLutOperands>> alternatives;
+        for (std::size_t first = 0; first < available.size(); ++first) {
+            for (std::size_t second = first == 0 ? 0 : first + 1; second < available.size(); ++second) {
+                for (std::size_t third = second == 0 ? 0 : second + 1; third < available.size(); ++third) {
+                    alternatives.push_back({available[first], available[second], available[third]});
+                }
+            }
+        }
+        std::mt19937_64 rng(stable_seed(context.options.random_seed, context.base_key, instr_idx));
+        std::ranges::shuffle(alternatives, rng);
+
+        std::size_t materialized = 0;
+        for (const std::array<int, kLutOperands> &alternative : alternatives) {
+            if (run.done() || (patience != 0 && materialized >= patience)) break;
+            run.consider();
+            const std::optional<Instruction> table = lookup_table_for(alternative, simulation, simulation.value(target),
+                                                                      simulation.observability(target));
+            if (!table.has_value() || *table == current) continue;
+            // A table over fewer sources than were offered is found again among the smaller sets.
+            const int offered = static_cast<int>(std::ranges::count_if(
+                alternative, [](int source) { return source != kSourceConstantOne; }));
+            if (lut_arity(*table) != offered) continue;
+            ProgramDag candidate = base_dag;
+            candidate.nodes[target] = *table;
+            run.submit(candidate);
+            ++materialized;
+        }
+    }
+}
+
 }  // namespace
 
 // Substitution: reroute every use of an instruction to another existing source that is indistinguishable from it
@@ -73,8 +175,9 @@ void generate_substitution_candidates(GeneratorContext &context, GeneratorRun &r
             }
             ProgramDag candidate = base_dag;
             for (auto &[source, instr] : candidate.nodes) {
-                if (instr.s1 == target) instr.s1 = replacement;
-                if (instr.s2 == target) instr.s2 = replacement;
+                for_each_operand(instr, [&](int &operand) {
+                    if (operand == target) operand = replacement;
+                });
             }
             std::ranges::replace(candidate.outputs, target, replacement);
             run.submit(candidate);
@@ -109,7 +212,13 @@ void generate_output_select_candidates(GeneratorContext &context, GeneratorRun &
 //
 // Alternatives are tried in a seeded random order; `replace_patience` bounds how many output-preserving ones are
 // materialized per instruction.
+//
+// A lookup-table program (`PostProcessOptions::lut3`) gets `generate_lookup_table_replacements` instead.
 void generate_replacement_candidates(GeneratorContext &context, GeneratorRun &run) {
+    if (context.options.lut3) {
+        generate_lookup_table_replacements(context, run);
+        return;
+    }
     const Program &base = context.base;
     const int num_inputs = context.num_inputs;
     const int sources = source_count(base, num_inputs);

@@ -191,7 +191,7 @@ Program post_process_program(const Program &program, std::span<const Example> ex
         "Post-processing program with " + std::to_string(program.instrs.size()) + " input instructions");
 
     VerificationOracle oracle(examples, num_inputs, num_outputs, options.verifier, profile);
-    Program best = canonicalize_program(program, num_inputs);
+    Program best = canonicalize_program(options.lut3 ? to_lut_program(program) : program, num_inputs);
     require_valid_program(best, num_inputs, num_outputs, "post-process canonical input program");
     if (!oracle.verify_candidate(best, program_key(best))) return program;
 

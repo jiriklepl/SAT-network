@@ -16,5 +16,14 @@
 - [ ] Resynthesis windows across shared instructions. Windows only grow through operands that nothing else
       reads, so an instruction that is read twice is never rewritten together with its readers. Such windows have
       several outputs; reproduce them exactly first, then give them compatible observability don't-cares.
+- [ ] Lookup tables (`--lut3`): the result depends on which model the solver returns for a window, more than
+      it does for gates (the same circuit ends between 12 and 14 tables). The portfolio driver above is the
+      first remedy; a `resynthesis` that prefers the windows whose replacement frees the most instructions is
+      another.
+- [ ] Lookup tables: windows of four tables take 95% of the run time. Try deciding the smaller program lengths
+      first with `--force-useful`, and compare the solver encodings on a fixed set of windows: on whole runs
+      their differences drown in the differences of the search paths.
+- [ ] Lookup tables: `replacement` shuffles all sets of up to three sources and keeps the first
+      `--post-process-replace-patience` that fit. Try the sets that free an operand of the instruction first.
 - [ ] Associative sharing generator (re-associate chains of one operator to share sub-terms). Low priority:
       greedy common-pair extraction finds nothing to gain in any program the current search ends with.

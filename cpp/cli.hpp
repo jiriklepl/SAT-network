@@ -19,6 +19,7 @@ struct CliOptions {
     bool balanced_select = false;
     bool force_ordered = false;
     bool force_useful = false;
+    bool lut3 = false;
     std::optional<std::size_t> batch_size;
     bool do_all = false;
     bool cegis = false;
@@ -44,7 +45,7 @@ struct CliOptions {
     std::vector<PostProcessScorePhase> post_process_score_phases = {
         {{.metric = PostProcessScoreMetric::ProgramLength, .descending = false}}};
     std::size_t post_process_replace_patience = 50;
-    std::size_t post_process_resynthesis_maxnodes = 5;
+    std::size_t post_process_resynthesis_maxnodes = kDefaultResynthesisMaxNodes;
     std::size_t post_process_resynthesis_patience = 1;
     double generator_timeout = 0.0;
     bool help = false;

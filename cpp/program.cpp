@@ -5,8 +5,10 @@
 #include "string_utils.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 #include <algorithm>
+#include <exception>
 #include <istream>
 #include <optional>
 #include <ostream>
@@ -15,6 +17,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 const std::vector<LogicOperator> &logic_operators() {
@@ -73,7 +76,7 @@ const std::vector<const char *> &op_blif_rows(int code) {
 
 bool known_op(int code) {
     const auto &operators = logic_operators();
-    return std::ranges::any_of(operators, [&](const LogicOperator &op) { return op.code == code; });
+    return code == kOpLut || std::ranges::any_of(operators, [&](const LogicOperator &op) { return op.code == code; });
 }
 
 PackedMask apply_operator_mask(int code, const PackedMask &left, const PackedMask &right) {
@@ -81,6 +84,19 @@ PackedMask apply_operator_mask(int code, const PackedMask &left, const PackedMas
     if (code == kOpXor) return left ^ right;
     if (code == kOpOr) return left | right;
     return PackedMask(left.width());
+}
+
+PackedMask apply_instruction_mask(const Instruction &instr, const PackedMask &first, const PackedMask &second,
+                                  const PackedMask &third) {
+    if (instr.op != kOpLut) return apply_operator_mask(instr.op, first, second);
+    const auto first_words = first.words();
+    const auto second_words = second.words();
+    const auto third_words = third.words();
+    std::vector<std::uint64_t> words(first_words.size());
+    for (std::size_t idx = 0; idx < words.size(); ++idx) {
+        words[idx] = apply_lut_word(instr.table, first_words[idx], second_words[idx], third_words[idx]);
+    }
+    return {first.width(), std::move(words)};
 }
 
 std::string format_source(int idx, int num_inputs) {
@@ -131,8 +147,10 @@ std::optional<std::string> validate_program_invariants(const Program &program, i
         const Instruction &instr = program.instrs[instr_idx];
         const int max_source = temp_source(static_cast<int>(instr_idx), num_inputs) - 1;
         if (!known_op(instr.op)) return "unknown operator";
-        if (instr.s1 < kSourceConstantOne || instr.s1 > max_source) return "instruction source out of SSA range";
-        if (instr.s2 < kSourceConstantOne || instr.s2 > max_source) return "instruction source out of SSA range";
+        for (const int operand : operands(instr)) {
+            if (operand < kSourceConstantOne || operand > max_source) return "instruction source out of SSA range";
+        }
+        if (instr.op == kOpLut && (instr.table & ~kLutTableMask) != 0) return "lookup table out of range";
     }
     const int max_output_source = temp_source(static_cast<int>(program.instrs.size()), num_inputs) - 1;
     for (const int output : program.outputs) {
@@ -215,8 +233,9 @@ std::vector<PackedMask> evaluate_all_sources(const Program &program, std::span<c
     for (const auto &instr : program.instrs) {
         const PackedMask value =
             instr.op < 0 ? PackedMask(all_examples_mask.width())
-                         : (apply_operator_mask(instr.op, values[static_cast<std::size_t>(instr.s1)],
-                                                values[static_cast<std::size_t>(instr.s2)]) &
+                         : (apply_instruction_mask(instr, values[static_cast<std::size_t>(instr.s1)],
+                                                   values[static_cast<std::size_t>(instr.s2)],
+                                                   values[static_cast<std::size_t>(instr.s3)]) &
                             all_examples_mask);
         values.push_back(value);
     }
@@ -266,11 +285,93 @@ std::vector<std::size_t> verify_program(const Program &program, std::span<const 
     return verify_program_packed(program, packed, num_outputs);
 }
 
+Program to_lut_program(const Program &program) {
+    Program result = program;
+    std::ranges::transform(result.instrs, result.instrs.begin(), to_lut);
+    return result;
+}
+
+Program prefer_two_input_gates(const Program &program) {
+    Program result = program;
+    for (Instruction &instr : result.instrs) {
+        if (instr.op != kOpLut) continue;
+        if (const std::optional<Instruction> gate = two_input_gate(normalize_lut(instr))) instr = *gate;
+    }
+    return result;
+}
+
+bool has_lut(const Program &program) {
+    return std::ranges::any_of(program.instrs, [](const Instruction &instr) { return instr.op == kOpLut; });
+}
+
+namespace {
+
+// A lookup table as two hexadecimal digits, `0x96`.
+std::string format_table(int table) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    return {'0', 'x', digits[(table >> 4) & 0xf], digits[table & 0xf]};
+}
+
+}  // namespace
+
+std::string format_instruction(const Instruction &instr, int num_inputs) {
+    std::ostringstream out;
+    if (instr.op == kOpLut) {
+        out << "LUT3(" << format_table(instr.table) << ", ";
+    } else {
+        out << op_label(instr.op) << "(";
+    }
+    const Operands sources = operands(instr);
+    for (int slot = 0; slot < sources.count; ++slot) {
+        out << (slot == 0 ? "" : ", ") << format_source(sources.sources[static_cast<std::size_t>(slot)], num_inputs);
+    }
+    out << ")";
+    return out.str();
+}
+
+Instruction parse_instruction(std::string_view text, int num_inputs, std::optional<int> max_program_length) {
+    const std::string_view expression = trim_view(text);
+    const auto open = expression.find('(');
+    if (open == std::string_view::npos || expression.empty() || expression.back() != ')') {
+        throw std::runtime_error("Invalid instruction syntax: " + std::string(expression));
+    }
+    const std::string name(trim_view(expression.substr(0, open)));
+    const std::vector<std::string_view> arguments =
+        split_view_preserving_empty(expression.substr(open + 1, expression.size() - open - 2), ',');
+    const auto source = [&](std::size_t idx) { return parse_source(arguments[idx], num_inputs, max_program_length); };
+
+    if (name == "LUT3") {
+        if (arguments.size() != kLutOperands + 1) {
+            throw std::runtime_error("LUT3 takes a table and three sources: " + std::string(expression));
+        }
+        const std::string table_text(trim_view(arguments[0]));
+        std::size_t parsed = 0;
+        int table = -1;
+        try {
+            table = std::stoi(table_text, &parsed, 0);
+        } catch (const std::exception &) {
+            parsed = 0;
+        }
+        if (table_text.empty() || parsed != table_text.size() || table < 0 || table > kLutTableMask) {
+            throw std::runtime_error("Invalid lookup table (expected 0x00 to 0xff): " + table_text);
+        }
+        return {.op = kOpLut, .s1 = source(1), .s2 = source(2), .s3 = source(3), .table = table};
+    }
+    if (arguments.size() != 2) {
+        throw std::runtime_error("Invalid instruction syntax: " + std::string(expression));
+    }
+    int op = 0;
+    try {
+        op = op_code_by_label(name);
+    } catch (const std::exception &) {
+        throw std::runtime_error("Unknown operation: " + name);
+    }
+    return {.op = op, .s1 = source(0), .s2 = source(1)};
+}
+
 void emit_program(std::ostream &out, const Program &program, int num_inputs) {
     for (std::size_t instr_idx = 0; instr_idx < program.instrs.size(); ++instr_idx) {
-        const auto &instr = program.instrs[instr_idx];
-        out << "T" << instr_idx << ": " << op_label(instr.op) << "(" << format_source(instr.s1, num_inputs) << ", "
-            << format_source(instr.s2, num_inputs) << ")\n";
+        out << "T" << instr_idx << ": " << format_instruction(program.instrs[instr_idx], num_inputs) << "\n";
     }
     for (std::size_t out_idx = 0; out_idx < program.outputs.size(); ++out_idx) {
         out << "OUT" << out_idx << ": " << format_source(program.outputs[out_idx], num_inputs) << "\n";
@@ -297,21 +398,7 @@ Program parse_program(std::istream &in, int num_inputs, int num_outputs) {
             if (lhs != "T" + std::to_string(program.instrs.size())) {
                 throw std::runtime_error("Instructions must be numbered consecutively: " + std::string(lhs));
             }
-            const auto lparen = rhs.find('(');
-            const auto comma = rhs.find(',', lparen);
-            const auto rparen = rhs.rfind(')');
-            if (lparen == std::string_view::npos || comma == std::string_view::npos ||
-                rparen == std::string_view::npos || rparen <= comma || rparen + 1 != rhs.size()) {
-                throw std::runtime_error("Invalid instruction syntax: " + std::string(line));
-            }
-            const std::string_view op_name = trim_view(rhs.substr(0, lparen));
-            const std::string_view left_tok = trim_view(rhs.substr(lparen + 1, comma - lparen - 1));
-            const std::string_view right_tok = trim_view(rhs.substr(comma + 1, rparen - comma - 1));
-            program.instrs.push_back({
-                .op = op_code_by_label(std::string(op_name)),
-                .s1 = parse_source(left_tok, num_inputs, static_cast<int>(program.instrs.size())),
-                .s2 = parse_source(right_tok, num_inputs, static_cast<int>(program.instrs.size())),
-            });
+            program.instrs.push_back(parse_instruction(rhs, num_inputs, static_cast<int>(program.instrs.size())));
         } else if (lhs.starts_with("OUT")) {
             const std::string sub(lhs.substr(3));
             std::size_t parsed = 0;
@@ -346,6 +433,51 @@ Program parse_program(std::string_view text, int num_inputs, int num_outputs) {
     return parse_program(stream, num_inputs, num_outputs);
 }
 
+namespace {
+
+// The lookup table of the generated rules. A GPU has it as one instruction, lop3, which the compiler does not
+// reliably select for a table that is spelled with two-input operators; everywhere else it is left to the compiler.
+constexpr std::string_view kGeneratedLut3 =
+    R"(#ifndef SAT_SYNTH_GENERATED_LUT3
+#define SAT_SYNTH_GENERATED_LUT3
+// Bit (a << 2 | b << 1 | c) of Table is the result for the bits a, b, c of the operands.
+template <unsigned int Table, typename Word>
+SAT_SYNTH_GENERATED_FN Word lut3(Word a, Word b, Word c) {
+#ifdef __CUDA_ARCH__
+    if constexpr (sizeof(Word) <= 4) {
+        unsigned int result;
+        asm("lop3.b32 %0, %1, %2, %3, %4;"
+            : "=r"(result)
+            : "r"(static_cast<unsigned int>(a)), "r"(static_cast<unsigned int>(b)), "r"(static_cast<unsigned int>(c)),
+              "n"(Table));
+        return static_cast<Word>(result);
+    } else {
+        const Word low = lut3<Table, unsigned int>(static_cast<unsigned int>(a), static_cast<unsigned int>(b),
+                                                   static_cast<unsigned int>(c));
+        const Word high = lut3<Table, unsigned int>(static_cast<unsigned int>(a >> 32),
+                                                    static_cast<unsigned int>(b >> 32),
+                                                    static_cast<unsigned int>(c >> 32));
+        return static_cast<Word>(low | (high << 32));
+    }
+#else
+    Word result = 0;
+    if constexpr ((Table & 0x01U) != 0) result |= static_cast<Word>(~a & ~b & ~c);
+    if constexpr ((Table & 0x02U) != 0) result |= static_cast<Word>(~a & ~b & c);
+    if constexpr ((Table & 0x04U) != 0) result |= static_cast<Word>(~a & b & ~c);
+    if constexpr ((Table & 0x08U) != 0) result |= static_cast<Word>(~a & b & c);
+    if constexpr ((Table & 0x10U) != 0) result |= static_cast<Word>(a & ~b & ~c);
+    if constexpr ((Table & 0x20U) != 0) result |= static_cast<Word>(a & ~b & c);
+    if constexpr ((Table & 0x40U) != 0) result |= static_cast<Word>(a & b & ~c);
+    if constexpr ((Table & 0x80U) != 0) result |= static_cast<Word>(a & b & c);
+    return result;
+#endif
+}
+#endif
+
+)";
+
+}  // namespace
+
 void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs, std::string_view identifier) {
     if (num_inputs < 0 || identifier.empty()) {
         throw std::runtime_error("Invalid program input count or C++ identifier");
@@ -373,17 +505,24 @@ void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs,
            "#else\n"
            "#define SAT_SYNTH_GENERATED_FN inline\n"
            "#endif\n\n"
-           "namespace stencil_generated {\n"
-        << "struct Rule_" << identifier << " {\n"
+           "namespace stencil_generated {\n";
+    if (has_lut(program)) out << kGeneratedLut3;
+    out << "struct Rule_" << identifier << " {\n"
         << "    static constexpr int input_count = " << num_inputs << ";\n"
         << "    static constexpr int output_count = " << program.outputs.size() << ";\n"
            "    template <typename Word>\n"
            "    static SAT_SYNTH_GENERATED_FN void evaluate(const Word *inputs, Word *outputs) {\n";
     for (std::size_t index = 0; index < program.instrs.size(); ++index) {
         const Instruction &instruction = program.instrs[index];
+        out << "        [[maybe_unused]] const Word T" << index << " = ";
+        if (instruction.op == kOpLut) {
+            out << "lut3<" << format_table(instruction.table) << ", Word>(" << source_expression(instruction.s1) << ", "
+                << source_expression(instruction.s2) << ", " << source_expression(instruction.s3) << ");\n";
+            continue;
+        }
         const char *operation = instruction.op == kOpAnd ? "&" : instruction.op == kOpXor ? "^" : "|";
-        out << "        [[maybe_unused]] const Word T" << index << " = " << source_expression(instruction.s1) << " "
-            << operation << " " << source_expression(instruction.s2) << ";\n";
+        out << source_expression(instruction.s1) << " " << operation << " " << source_expression(instruction.s2)
+            << ";\n";
     }
     for (std::size_t index = 0; index < program.outputs.size(); ++index) {
         out << "        outputs[" << index << "] = " << source_expression(program.outputs[index]) << ";\n";
@@ -407,6 +546,29 @@ void emit_program_blif(std::ostream &out, const Program &program, int num_inputs
         const auto &instr = program.instrs[instr_idx];
         if (!known_op(instr.op)) {
             throw std::runtime_error("Unsupported operation in BLIF output");
+        }
+        if (instr.op == kOpLut) {
+            // One row per input pattern that the table maps to one, over the sources it depends on.
+            const Instruction lut = normalize_lut(instr);
+            const std::array<int, kLutOperands> sources{lut.s1, lut.s2, lut.s3};
+            out << ".names";
+            for (const int source : sources) {
+                if (source != kSourceConstantOne) out << " " << format_source(source, num_inputs);
+            }
+            out << " T" << instr_idx << "\n";
+            int constant_slots = 0;
+            for (int slot = 0; slot < kLutOperands; ++slot) {
+                if (sources[static_cast<std::size_t>(slot)] == kSourceConstantOne) constant_slots |= lut_slot_bit(slot);
+            }
+            for (int row = 0; row < kLutRows; ++row) {
+                if ((row & constant_slots) != constant_slots || ((lut.table >> row) & 1) == 0) continue;
+                for (int slot = 0; slot < kLutOperands; ++slot) {
+                    if (sources[static_cast<std::size_t>(slot)] == kSourceConstantOne) continue;
+                    out << ((row & lut_slot_bit(slot)) != 0 ? '1' : '0');
+                }
+                out << (lut_arity(lut) == 0 ? "1\n" : " 1\n");
+            }
+            continue;
         }
         if (instr.s1 == instr.s2) {
             if (instr.op != kOpXor) {

@@ -39,6 +39,12 @@ constexpr std::string_view check_result_name(z3::check_result result) {
     return "unknown";
 }
 
+ProgramSpec program_spec(const Config &cfg, const SolveOptions &options) {
+    ProgramSpec spec = make_program_spec(cfg);
+    spec.lut3 = options.lut3;
+    return spec;
+}
+
 std::string encoding_summary(const EncodingOptions &encoding) {
     std::ostringstream out;
     out << "encoding{boolean=" << (encoding.encode_boolean ? "on" : "off")
@@ -245,7 +251,8 @@ std::optional<Program> directly_checkable_program(const ProgramSpec &spec, const
 bool assumed_program_is_correct(const Program &program, const Config &cfg, const ProgramSpec &spec,
                                 SymbolicVerifier *verifier, ProfileData *profile) {
     if (validate_program_invariants(program, spec.num_inputs, spec.num_outputs).has_value()) return false;
-    if (!std::ranges::all_of(program.instrs, encodable_operands)) return false;
+    // Every function has a lookup table in the order of the encoding (see `normalize_lut`).
+    if (!spec.lut3 && !std::ranges::all_of(program.instrs, encodable_operands)) return false;
     if (!timed_verify_program(program, cfg.examples, spec.num_inputs, spec.num_outputs, profile).empty()) return false;
     return verifier == nullptr || timed_symbolic_check(*verifier, program, 1, profile).empty();
 }
@@ -260,7 +267,7 @@ z3::solver create_fully_constrained_solver(z3::context &ctx, const Config &cfg, 
 }  // namespace
 
 SolveResult solve_config(const Config &cfg, const SolveOptions &options) {
-    const ProgramSpec spec = make_program_spec(cfg);
+    const ProgramSpec spec = program_spec(cfg, options);
     // Quantified domains that were not unrolled can only be solved by CEGIS against the symbolic verifier.
     std::unique_ptr<SymbolicVerifier> verifier;
     if (!cfg.fully_materialized) {
@@ -287,7 +294,8 @@ SolveResult solve_config(const Config &cfg, const SolveOptions &options) {
             const std::string batch =
                 options.batch_size.has_value() ? std::to_string(*options.batch_size) : std::string("all");
             options.logger->log(2, "Solving with solver=" + options.solver + ", mode=" + mode + ", batch-size=" +
-                                       batch + ", " + encoding_summary(options.encoding));
+                                       batch + ", " + encoding_summary(options.encoding) +
+                                       (options.lut3 ? ", gates=lut3" : ""));
         }
         z3::context ctx;
         z3::solver solver = create_base_solver(ctx, spec, options);
@@ -317,6 +325,7 @@ SolveResult solve_config(const Config &cfg, const SolveOptions &options) {
     }
     if (options.postprocess.enabled) {
         PostProcessOptions postprocess = options.postprocess;
+        postprocess.lut3 = options.lut3;
         postprocess.verifier = verifier.get();
         if (verifier != nullptr) {
             // Post-processing filters its rewrites by simulation before proving them, and rows are far cheaper
@@ -330,6 +339,7 @@ SolveResult solve_config(const Config &cfg, const SolveOptions &options) {
         program = timed_post_process_program(*program, basis, spec.num_inputs, spec.num_outputs, postprocess,
                                              options.profile);
     }
+    if (options.lut3) program = prefer_two_input_gates(*program);
     std::vector<std::size_t> mismatches =
         timed_verify_program(*program, basis, spec.num_inputs, spec.num_outputs, options.profile);
     if (mismatches.empty() && verifier != nullptr) {
@@ -351,7 +361,7 @@ SolveResult solve_config(const Config &cfg, const SolveOptions &options) {
 
 std::string make_smt2(const Config &cfg, const SolveOptions &options) {
     require_materialized(cfg, "--make-smt2");
-    const ProgramSpec spec = make_program_spec(cfg);
+    const ProgramSpec spec = program_spec(cfg, options);
     z3::context ctx;
     z3::solver solver = create_fully_constrained_solver(ctx, cfg, spec, options);
     return solver.to_smt2();
@@ -359,7 +369,7 @@ std::string make_smt2(const Config &cfg, const SolveOptions &options) {
 
 std::string make_dimacs(const Config &cfg, const SolveOptions &options) {
     require_materialized(cfg, "--make-dimacs");
-    const ProgramSpec spec = make_program_spec(cfg);
+    const ProgramSpec spec = program_spec(cfg, options);
     z3::context ctx;
     z3::solver solver = create_fully_constrained_solver(ctx, cfg, spec, options);
 

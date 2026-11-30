@@ -493,6 +493,18 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
             case kOpOr:
                 wires.push_back(left || right);
                 break;
+            case kOpLut: {
+                // A multiplexer tree over the rows of the table, with the third operand at the leaves.
+                const z3::expr third = wire(instr.s3);
+                const auto leaf = [&](int rows) {
+                    const bool if_false = ((instr.table >> rows) & 1) != 0;
+                    const bool if_true = ((instr.table >> (rows + 1)) & 1) != 0;
+                    if (if_false == if_true) return ctx_.bool_val(if_true);
+                    return if_true ? third : !third;
+                };
+                wires.push_back(z3::ite(left, z3::ite(right, leaf(6), leaf(4)), z3::ite(right, leaf(2), leaf(0))));
+                break;
+            }
             default:
                 throw std::invalid_argument("program uses an unknown operator");
         }

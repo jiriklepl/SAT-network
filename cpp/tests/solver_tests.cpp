@@ -174,7 +174,7 @@ TEST_CASE("solver checks a completely assumed program without the solver") {
     REQUIRE(verify_program(*result.program, xor_config(2).examples, 2, 1).empty());
 
     SECTION("a wrong program is unsatisfiable") {
-        options.assumptions.instructions[0].op = kOpAnd;
+        options.assumptions.instructions[0].instr.op = kOpAnd;
         REQUIRE(solve_config(xor_config(2), options).status == SolveStatus::Unsat);
         REQUIRE(profile.solver_checks == 0);
     }

@@ -82,7 +82,7 @@ cxxopts::Options make_options() {
         ("post-process-beam-candidates", "Maximum candidates per generator and beam state; 0 means unlimited", cxxopts::value<int>()->default_value("0"))
         ("post-process-score", "Comma-separated post-processing score metrics; use ; for phases and -metric for descending", cxxopts::value<std::string>()->default_value("program-length"))
         ("post-process-replace-patience", "Replacement candidates per instruction; 0 means unlimited", cxxopts::value<int>()->default_value("50"))
-        ("post-process-resynthesis-maxnodes", "Maximum local SAT resynthesis window size", cxxopts::value<int>()->default_value("5"))
+        ("post-process-resynthesis-maxnodes", "Maximum local SAT resynthesis window size (default: 5, or 4 with --lut3)", cxxopts::value<int>())
         ("post-process-resynthesis-patience", "Maximum resynthesized windows per beam state; 0 means unlimited", cxxopts::value<int>()->default_value("1"))
         ("generator-timeout", "Maximum seconds spent in each post-process candidate generator; 0 means unlimited", cxxopts::value<double>()->default_value("0"))
         ("instructions", "Override number of SSA instructions", cxxopts::value<int>())
@@ -91,6 +91,7 @@ cxxopts::Options make_options() {
         ("balanced-select", "Use balanced ITE trees for source/output selectors")
         ("force-ordered", "Enable ordered-instruction constraints")
         ("force-useful", "Require every instruction to feed a later instruction or output")
+        ("lut3", "Synthesize and post-process with three-input lookup tables (LUT3) in place of two-input gates")
         ("batch-size", "Number of examples to add per encoded batch", cxxopts::value<std::size_t>())
         ("do-all", "Synthesize for all example batches at once")
         ("cegis", "Use counterexample-guided solving")
@@ -140,6 +141,7 @@ SolveOptions make_solve_options(const CliOptions &cli, const Logger &logger) {
                      .force_useful = cli.force_useful,
                      .balanced_select = cli.balanced_select},
         .assumptions = {},
+        .lut3 = cli.lut3,
         .batch_size = cli.batch_size,
         .do_all = cli.do_all,
         .cegis = cli.cegis,
@@ -215,7 +217,8 @@ Assumptions load_assumptions(const CliOptions &cli, const Config &cfg, std::istr
         return {};
     }
 
-    const ProgramSpec spec = make_program_spec(cfg);
+    ProgramSpec spec = make_program_spec(cfg);
+    spec.lut3 = cli.lut3;
     if (cli.assume_path == "-") {
         return parse_assumptions(in, spec);
     }
@@ -256,6 +259,7 @@ CliOptions parse_args(int argc, char **argv) {
     options.balanced_select = parsed.contains("balanced-select");
     options.force_ordered = parsed.contains("force-ordered");
     options.force_useful = parsed.contains("force-useful");
+    options.lut3 = parsed.contains("lut3");
     if (parsed.contains("batch-size")) options.batch_size = parsed["batch-size"].as<std::size_t>();
     options.do_all = parsed.contains("do-all");
     options.cegis = parsed.contains("cegis");
@@ -283,7 +287,10 @@ CliOptions parse_args(int argc, char **argv) {
     const int post_process_beam_candidates = parsed["post-process-beam-candidates"].as<int>();
     const std::string post_process_score = parsed["post-process-score"].as<std::string>();
     const int post_process_replace_patience = parsed["post-process-replace-patience"].as<int>();
-    const int post_process_resynthesis_maxnodes = parsed["post-process-resynthesis-maxnodes"].as<int>();
+    const int post_process_resynthesis_maxnodes =
+        parsed.contains("post-process-resynthesis-maxnodes")
+            ? parsed["post-process-resynthesis-maxnodes"].as<int>()
+            : static_cast<int>(options.lut3 ? kDefaultLutResynthesisMaxNodes : kDefaultResynthesisMaxNodes);
     const int post_process_resynthesis_patience = parsed["post-process-resynthesis-patience"].as<int>();
     const double generator_timeout = parsed["generator-timeout"].as<double>();
 

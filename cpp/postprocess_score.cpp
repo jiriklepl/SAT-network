@@ -199,6 +199,7 @@ ProgramScore score_program(const Program &program, int num_inputs, const PackedE
     score.instr_key.reserve(program.instrs.size() * 3);
     for (const Instruction &instr : program.instrs) {
         score.instr_key.insert(score.instr_key.end(), {instr.op, instr.s1, instr.s2});
+        if (instr.op == kOpLut) score.instr_key.insert(score.instr_key.end(), {instr.s3, instr.table});
     }
     return score;
 }

@@ -75,8 +75,7 @@ std::vector<std::vector<int>> rooted_windows(int root, const Program &program, i
         std::vector<std::set<int>> grown;
         if (selected.size() < size) {
             for (const int node : selected) {
-                const Instruction &instr = instruction_at(program, num_inputs, node);
-                for (const int operand : {instr.s1, instr.s2}) {
+                for (const int operand : operands(instruction_at(program, num_inputs, node))) {
                     if (!is_instruction(program, num_inputs, operand) || selected.contains(operand)) continue;
                     const bool read_only_inside = std::ranges::all_of(
                         users[static_cast<std::size_t>(operand)], [&](int user) { return selected.contains(user); });
@@ -102,8 +101,7 @@ Window make_window(std::vector<int> nodes, const Program &program, int num_input
     const std::set<int> node_set(nodes.begin(), nodes.end());
     std::set<int> inputs;
     for (const int node : nodes) {
-        const Instruction &instr = instruction_at(program, num_inputs, node);
-        for (const int operand : {instr.s1, instr.s2}) {
+        for (const int operand : operands(instruction_at(program, num_inputs, node))) {
             if (operand != kSourceConstantOne && !node_set.contains(operand)) inputs.insert(operand);
         }
         const bool read_outside = std::ranges::any_of(users[static_cast<std::size_t>(node)],
@@ -152,10 +150,11 @@ WindowFunction window_function(const Window &window, BaseSimulation &simulation)
     return function;
 }
 
-// A lower bound on the number of two-input gates of any implementation. An input is essential if two constrained
-// rows differ only in that input and yet disagree on an output. A connected circuit over m essential inputs
-// needs at least m - 1 gates, and a circuit has at most one useful connected component per output.
-std::size_t gate_lower_bound(const WindowFunction &function) {
+// A lower bound on the number of gates of any implementation. An input is essential if two constrained rows
+// differ only in that input and yet disagree on an output. A connected circuit over m essential inputs needs at
+// least m - 1 two-input gates, and a circuit has at most one useful connected component per output. A lookup
+// table connects up to three sources, which halves the bound.
+std::size_t gate_lower_bound(const WindowFunction &function, bool lut3) {
     std::size_t essential = 0;
     for (std::size_t input = 0; input < function.num_inputs; ++input) {
         const std::uint64_t bit = std::uint64_t{1} << input;
@@ -168,9 +167,11 @@ std::size_t gate_lower_bound(const WindowFunction &function) {
         });
         if (is_essential) ++essential;
     }
-    return essential > function.num_outputs ? essential - function.num_outputs : 0;
+    const std::size_t two_input_gates = essential > function.num_outputs ? essential - function.num_outputs : 0;
+    return lut3 ? (two_input_gates + 1) / 2 : two_input_gates;
 }
 
+// The cache belongs to one post-processing run, which uses one kind of instruction throughout.
 std::string cache_key(const WindowFunction &function, std::size_t program_length) {
     std::string key = std::to_string(function.num_inputs) + "/" + std::to_string(function.num_outputs) + "/" +
                       std::to_string(program_length);
@@ -186,7 +187,7 @@ struct SynthesisResult {
     bool decided = true;             // false if the solver gave up, e.g. on a timeout
 };
 
-SynthesisResult synthesize(const WindowFunction &function, std::size_t program_length,
+SynthesisResult synthesize(const WindowFunction &function, std::size_t program_length, bool lut3,
                            std::optional<int> timeout_ms) {
     std::vector<std::pair<std::uint64_t, WindowFunction::Row>> rows;
     for (const auto &entry : function.rows) {
@@ -196,7 +197,8 @@ SynthesisResult synthesize(const WindowFunction &function, std::size_t program_l
 
     const ProgramSpec spec{.num_inputs = static_cast<int>(function.num_inputs),
                            .num_outputs = static_cast<int>(function.num_outputs),
-                           .program_length = static_cast<int>(program_length)};
+                           .program_length = static_cast<int>(program_length),
+                           .lut3 = lut3};
     const auto width = static_cast<unsigned>(rows.size());
     std::vector<PackedMask> inputs(function.num_inputs, PackedMask(width));
     std::vector<PackedMask> expected(function.num_outputs, PackedMask(width));
@@ -247,14 +249,12 @@ ProgramDag replace_window(const ProgramDag &base, int num_inputs, const Window &
     const auto reroute = [&](int &source) {
         if (const auto it = rerouted.find(source); it != rerouted.end()) source = it->second;
     };
-    for (auto &[source, instr] : dag.nodes) {
-        reroute(instr.s1);
-        reroute(instr.s2);
-    }
+    for (auto &[source, instr] : dag.nodes) for_each_operand(instr, reroute);
     std::ranges::for_each(dag.outputs, reroute);
     for (std::size_t idx = 0; idx < local.instrs.size(); ++idx) {
-        const Instruction &instr = local.instrs[idx];
-        dag.nodes[first_fresh + static_cast<int>(idx)] = {instr.op, translate(instr.s1), translate(instr.s2)};
+        Instruction instr = local.instrs[idx];
+        for_each_operand(instr, [&](int &operand) { operand = translate(operand); });
+        dag.nodes[first_fresh + static_cast<int>(idx)] = instr;
     }
     return dag;
 }
@@ -288,7 +288,7 @@ void generate_resynthesis_candidates(GeneratorContext &context, GeneratorRun &ru
             const std::size_t target_length = window.nodes.size() - 1;
 
             const WindowFunction function = window_function(window, context.simulation);
-            if (gate_lower_bound(function) > target_length) {
+            if (gate_lower_bound(function, context.options.lut3) > target_length) {
                 if (context.profile != nullptr) ++context.profile->post_processing_resynthesis_windows_pruned;
                 continue;
             }
@@ -299,7 +299,7 @@ void generate_resynthesis_candidates(GeneratorContext &context, GeneratorRun &ru
             } else {
                 const std::optional<int> timeout_ms = run.remaining_timeout_ms();
                 if (timeout_ms == 0) return;
-                SynthesisResult result = synthesize(function, target_length, timeout_ms);
+                SynthesisResult result = synthesize(function, target_length, context.options.lut3, timeout_ms);
                 if (!result.decided) continue;
                 cached = context.resynthesis_cache.emplace(key, std::move(result.program)).first;
             }

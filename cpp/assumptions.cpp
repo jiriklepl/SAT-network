@@ -44,38 +44,23 @@ std::pair<std::string_view, std::string_view> split_once(std::string_view line, 
     return {trim_view(line.substr(0, pos)), trim_view(line.substr(pos + 1))};
 }
 
-InstructionAssumption parse_instruction(std::string_view lhs, std::string_view rhs, const ProgramSpec &spec) {
+InstructionAssumption parse_instruction_assumption(std::string_view lhs, std::string_view rhs,
+                                                   const ProgramSpec &spec) {
     const int instr_idx = parse_index("T", lhs.substr(1));
     if (instr_idx < 0 || instr_idx >= spec.program_length) {
         throw std::runtime_error("Temporary index out of range in assumption: " + std::string(lhs));
     }
-
-    const std::size_t open = rhs.find('(');
-    const std::size_t close = rhs.rfind(')');
-    if (open == std::string_view::npos || close == std::string_view::npos || close < open || close != rhs.size() - 1) {
-        throw std::runtime_error("Invalid instruction assumption: " + std::string(lhs) + ": " + std::string(rhs));
-    }
-
-    const std::string op_label_raw = trim_copy(rhs.substr(0, open));
-    int op = 0;
+    Instruction instr;
     try {
-        op = op_code_by_label(op_label_raw);
-    } catch (const std::exception &) {
-        throw std::runtime_error("Unknown operation in assumption: " + op_label_raw);
+        instr = parse_instruction(rhs, spec.num_inputs, spec.program_length);
+    } catch (const std::exception &error) {
+        throw std::runtime_error("Invalid instruction assumption " + std::string(lhs) + ": " + error.what());
     }
-
-    const std::string_view args = rhs.substr(open + 1, close - open - 1);
-    const std::size_t comma = args.find(',');
-    if (comma == std::string_view::npos || args.find(',', comma + 1) != std::string_view::npos) {
-        throw std::runtime_error("Invalid instruction assumption: " + std::string(lhs) + ": " + std::string(rhs));
+    if (instr.op == kOpLut && !spec.lut3) {
+        throw std::runtime_error("Lookup-table instructions are not enabled (--lut3): " + std::string(lhs) + ": " +
+                                 std::string(rhs));
     }
-
-    return {
-        .instr_idx = instr_idx,
-        .op = op,
-        .s1 = parse_source(args.substr(0, comma), spec.num_inputs, spec.program_length),
-        .s2 = parse_source(args.substr(comma + 1), spec.num_inputs, spec.program_length),
-    };
+    return {.instr_idx = instr_idx, .instr = instr};
 }
 
 OutputAssumption parse_output(std::string_view lhs, std::string_view rhs, const ProgramSpec &spec) {
@@ -99,7 +84,7 @@ Assumptions parse_assumptions(std::istream &input, const ProgramSpec &spec) {
 
         const auto [lhs, rhs] = split_once(line, ':', "Invalid assumption line: ");
         if (lhs.starts_with("T")) {
-            assumptions.instructions.push_back(parse_instruction(lhs, rhs, spec));
+            assumptions.instructions.push_back(parse_instruction_assumption(lhs, rhs, spec));
         } else if (lhs.starts_with("OUT")) {
             assumptions.outputs.push_back(parse_output(lhs, rhs, spec));
         } else {
@@ -120,7 +105,7 @@ std::optional<Program> complete_program(const Assumptions &assumptions, const Pr
     for (const InstructionAssumption &assumed : assumptions.instructions) {
         Instruction &instr = program.instrs.at(static_cast<std::size_t>(assumed.instr_idx));
         if (instr.op >= 0) return std::nullopt;  // assumed twice
-        instr = encoding_operand_order({.op = assumed.op, .s1 = assumed.s1, .s2 = assumed.s2});
+        instr = spec.lut3 ? to_lut(assumed.instr) : encoding_operand_order(assumed.instr);
     }
     for (const OutputAssumption &assumed : assumptions.outputs) {
         int &output = program.outputs.at(static_cast<std::size_t>(assumed.out_idx));

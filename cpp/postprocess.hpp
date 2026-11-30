@@ -43,6 +43,11 @@ struct PostProcessScoreMetricSpec {
 
 using PostProcessScorePhase = std::vector<PostProcessScoreMetricSpec>;
 
+constexpr std::size_t kDefaultResynthesisMaxNodes = 5;
+// A window of lookup tables has more inputs and many more implementations than a window of as many gates, and
+// deciding it costs about as much as deciding a window of gates with one instruction more.
+constexpr std::size_t kDefaultLutResynthesisMaxNodes = 4;
+
 struct PostProcessOptions {
     bool enabled = false;
     std::size_t beam_width = 1;
@@ -52,9 +57,11 @@ struct PostProcessOptions {
     std::vector<PostProcessScorePhase> score_phases = {{{PostProcessScoreMetric::ProgramLength, false}}};
     unsigned random_seed = 0;
     std::size_t replace_patience = 50;
-    std::size_t resynthesis_maxnodes = 5;
+    std::size_t resynthesis_maxnodes = kDefaultResynthesisMaxNodes;
     std::size_t resynthesis_patience = 1;
     double generator_timeout_seconds = 0.0;
+    // Rewrite the program as three-input lookup tables and search among those (see `to_lut_program`).
+    bool lut3 = false;
     const Logger *logger = nullptr;
     // When set, candidates are proven against the full quantified domain instead of only the example basis.
     SymbolicVerifier *verifier = nullptr;

@@ -125,6 +125,7 @@ if(BUILD_TESTING)
     cpp/tests/config_tests.cpp
     cpp/tests/datasets_tests.cpp
     cpp/tests/integration_tests.cpp
+    cpp/tests/lut_tests.cpp
     cpp/tests/mask_tests.cpp
     cpp/tests/postprocess_tests.cpp
     cpp/tests/program_tests.cpp
