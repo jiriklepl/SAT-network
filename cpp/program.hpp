@@ -330,13 +330,19 @@ Program to_lut_program(const Program &program);
 Program prefer_two_input_gates(const Program &program);
 bool has_lut(const Program &program);
 
+// How the table of a lookup table is written: as its value, `0x96`, or as the expression that it computes of the
+// three operands, `a ^ b ^ c` (see lut_expression.hpp). Programs are read with either.
+enum class LutTableStyle { Byte, Expression };
+
 // The text of an instruction, `AND(I0, T1)` or `LUT3(0x96, I0, I1, T2)`, and its inverse. `max_program_length`
 // bounds the temporaries that the operands may name.
-std::string format_instruction(const Instruction &instr, int num_inputs);
+std::string format_instruction(const Instruction &instr, int num_inputs, LutTableStyle style = LutTableStyle::Byte);
 Instruction parse_instruction(std::string_view text, int num_inputs, std::optional<int> max_program_length);
-void emit_program(std::ostream &out, const Program &program, int num_inputs);
+void emit_program(std::ostream &out, const Program &program, int num_inputs,
+                  LutTableStyle style = LutTableStyle::Byte);
 Program parse_program(std::istream &in, int num_inputs, int num_outputs);
 Program parse_program(std::string_view text, int num_inputs, int num_outputs);
-void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs, std::string_view identifier);
+void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs, std::string_view identifier,
+                      LutTableStyle style = LutTableStyle::Byte);
 void emit_program_blif(std::ostream &out, const Program &program, int num_inputs);
 void export_spec_blif(std::ostream &out, std::span<const Example> examples, int num_inputs, int num_outputs);

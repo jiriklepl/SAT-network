@@ -1,6 +1,7 @@
 #include "program.hpp"
 
 #include "datasets.hpp"
+#include "lut_expression.hpp"
 #include "mask.hpp"
 #include "string_utils.hpp"
 
@@ -306,18 +307,19 @@ bool has_lut(const Program &program) {
 
 namespace {
 
-// A lookup table as two hexadecimal digits, `0x96`.
-std::string format_table(int table) {
+// A lookup table as two hexadecimal digits, `0x96`, or as an expression of its operands, `a ^ b ^ c`.
+std::string format_table(int table, LutTableStyle style) {
+    if (style == LutTableStyle::Expression) return lut_table_expression(table);
     constexpr std::string_view digits = "0123456789abcdef";
     return {'0', 'x', digits[(table >> 4) & 0xf], digits[table & 0xf]};
 }
 
 }  // namespace
 
-std::string format_instruction(const Instruction &instr, int num_inputs) {
+std::string format_instruction(const Instruction &instr, int num_inputs, LutTableStyle style) {
     std::ostringstream out;
     if (instr.op == kOpLut) {
-        out << "LUT3(" << format_table(instr.table) << ", ";
+        out << "LUT3(" << format_table(instr.table, style) << ", ";
     } else {
         out << op_label(instr.op) << "(";
     }
@@ -344,18 +346,11 @@ Instruction parse_instruction(std::string_view text, int num_inputs, std::option
         if (arguments.size() != kLutOperands + 1) {
             throw std::runtime_error("LUT3 takes a table and three sources: " + std::string(expression));
         }
-        const std::string table_text(trim_view(arguments[0]));
-        std::size_t parsed = 0;
-        int table = -1;
-        try {
-            table = std::stoi(table_text, &parsed, 0);
-        } catch (const std::exception &) {
-            parsed = 0;
-        }
-        if (table_text.empty() || parsed != table_text.size() || table < 0 || table > kLutTableMask) {
-            throw std::runtime_error("Invalid lookup table (expected 0x00 to 0xff): " + table_text);
-        }
-        return {.op = kOpLut, .s1 = source(1), .s2 = source(2), .s3 = source(3), .table = table};
+        return {.op = kOpLut,
+                .s1 = source(1),
+                .s2 = source(2),
+                .s3 = source(3),
+                .table = parse_lut_table(arguments[0])};
     }
     if (arguments.size() != 2) {
         throw std::runtime_error("Invalid instruction syntax: " + std::string(expression));
@@ -369,9 +364,9 @@ Instruction parse_instruction(std::string_view text, int num_inputs, std::option
     return {.op = op, .s1 = source(0), .s2 = source(1)};
 }
 
-void emit_program(std::ostream &out, const Program &program, int num_inputs) {
+void emit_program(std::ostream &out, const Program &program, int num_inputs, LutTableStyle style) {
     for (std::size_t instr_idx = 0; instr_idx < program.instrs.size(); ++instr_idx) {
-        out << "T" << instr_idx << ": " << format_instruction(program.instrs[instr_idx], num_inputs) << "\n";
+        out << "T" << instr_idx << ": " << format_instruction(program.instrs[instr_idx], num_inputs, style) << "\n";
     }
     for (std::size_t out_idx = 0; out_idx < program.outputs.size(); ++out_idx) {
         out << "OUT" << out_idx << ": " << format_source(program.outputs[out_idx], num_inputs) << "\n";
@@ -440,7 +435,8 @@ namespace {
 constexpr std::string_view kGeneratedLut3 =
     R"(#ifndef SAT_SYNTH_GENERATED_LUT3
 #define SAT_SYNTH_GENERATED_LUT3
-// Bit (a << 2 | b << 1 | c) of Table is the result for the bits a, b, c of the operands.
+// Bit (a << 2 | b << 1 | c) of Table is the result for the bits a, b, c of the operands. Bits above these eight are
+// ignored, so Table may be an expression with complements over the tables of the operands (0xF0, 0xCC, 0xAA).
 template <unsigned int Table, typename Word>
 SAT_SYNTH_GENERATED_FN Word lut3(Word a, Word b, Word c) {
 #ifdef __CUDA_ARCH__
@@ -449,7 +445,7 @@ SAT_SYNTH_GENERATED_FN Word lut3(Word a, Word b, Word c) {
         asm("lop3.b32 %0, %1, %2, %3, %4;"
             : "=r"(result)
             : "r"(static_cast<unsigned int>(a)), "r"(static_cast<unsigned int>(b)), "r"(static_cast<unsigned int>(c)),
-              "n"(Table));
+              "n"(Table & 0xFFU));
         return static_cast<Word>(result);
     } else {
         const Word low = lut3<Table, unsigned int>(static_cast<unsigned int>(a), static_cast<unsigned int>(b),
@@ -478,7 +474,8 @@ SAT_SYNTH_GENERATED_FN Word lut3(Word a, Word b, Word c) {
 
 }  // namespace
 
-void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs, std::string_view identifier) {
+void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs, std::string_view identifier,
+                      LutTableStyle style) {
     if (num_inputs < 0 || identifier.empty()) {
         throw std::runtime_error("Invalid program input count or C++ identifier");
     }
@@ -512,11 +509,15 @@ void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs,
         << "    static constexpr int output_count = " << program.outputs.size() << ";\n"
            "    template <typename Word>\n"
            "    static SAT_SYNTH_GENERATED_FN void evaluate(const Word *inputs, Word *outputs) {\n";
+    if (style == LutTableStyle::Expression && has_lut(program)) {
+        out << "        // A lookup table is written as the expression that it computes of its operands a, b, c.\n"
+               "        [[maybe_unused]] constexpr unsigned int a = 0xF0, b = 0xCC, c = 0xAA;\n";
+    }
     for (std::size_t index = 0; index < program.instrs.size(); ++index) {
         const Instruction &instruction = program.instrs[index];
         out << "        [[maybe_unused]] const Word T" << index << " = ";
         if (instruction.op == kOpLut) {
-            out << "lut3<" << format_table(instruction.table) << ", Word>(" << source_expression(instruction.s1) << ", "
+            out << "lut3<" << format_table(instruction.table, style) << ", Word>(" << source_expression(instruction.s1) << ", "
                 << source_expression(instruction.s2) << ", " << source_expression(instruction.s3) << ");\n";
             continue;
         }

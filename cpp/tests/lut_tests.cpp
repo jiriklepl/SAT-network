@@ -5,6 +5,7 @@
 #include "assumptions.hpp"
 #include "cli.hpp"
 #include "datasets.hpp"
+#include "lut_expression.hpp"
 #include "mask.hpp"
 #include "postprocess.hpp"
 #include "postprocess_internal.hpp"
@@ -277,6 +278,121 @@ TEST_CASE("programs with lookup tables are parsed, printed, validated and evalua
     REQUIRE(validate_program_invariants({.instrs = {lut(0x96, 1, 2, -1)}, .outputs = {4}}, 3, 1).has_value());
 }
 
+TEST_CASE("a lookup table is read from a logic expression of its operands") {
+    // The examples of the PTX documentation of lop3, as operations and as the constants that it computes with.
+    REQUIRE(parse_lut_table("a & b & c") == 0x80);
+    REQUIRE(parse_lut_table("a | b | c") == 0xFE);
+    REQUIRE(parse_lut_table("a & b & ~c") == 0x40);
+    REQUIRE(parse_lut_table("((a & b | c) ^ a)") == 0x1A);
+    REQUIRE(parse_lut_table("0xF0 & 0xCC & (~0xAA)") == 0x40);
+    REQUIRE(parse_lut_table("(0xF0 & 0xCC | 0xAA) ^ 0xF0") == 0x1A);
+
+    // A number is its own table, and the operators bind as they do in C.
+    REQUIRE(parse_lut_table("0x96") == 0x96);
+    REQUIRE(parse_lut_table(" 150\t") == 150);
+    REQUIRE(parse_lut_table("a|b&c") == (0xF0 | (0xCC & 0xAA)));
+    REQUIRE(parse_lut_table("a&b|c") == ((0xF0 & 0xCC) | 0xAA));
+    REQUIRE(parse_lut_table("a ^ b & c") == (0xF0 ^ (0xCC & 0xAA)));
+    REQUIRE(parse_lut_table("a | b ^ c") == (0xF0 | (0xCC ^ 0xAA)));
+    REQUIRE(parse_lut_table("~a & b") == 0x0C);
+    REQUIRE(parse_lut_table("~(a & b)") == 0x3F);
+    REQUIRE(parse_lut_table("~ ~ a") == 0xF0);
+    REQUIRE(parse_lut_table("~0") == 0xFF);
+    REQUIRE(parse_lut_table("((((c))))") == 0xAA);
+
+    for (const char *text : {"", " ", "a &", "& a", "a b", "a ~ b", "~", "(a", "a)", "()", "d", "A", "ab", "a1", "a + b",
+                             "a && b", "-1", "256", "0x100", "0x9g", "0x", "I0"}) {
+        INFO(text);
+        REQUIRE_THROWS(parse_lut_table(text));
+    }
+    REQUIRE_THROWS(parse_lut_table(std::string(1000, '(') + "a" + std::string(1000, ')')));
+    REQUIRE_THROWS(parse_lut_table(std::string(1000, '~') + "a"));
+
+    REQUIRE(parse_instruction("LUT3(a ^ b ^ c, I0, I1, T0)", 2, 1) == lut(0x96, 1, 2, 3));
+    REQUIRE(parse_instruction("LUT3((a & b) | (a & c) | (b & c), I0, I1, T0)", 2, 1) == lut(0xe8, 1, 2, 3));
+    REQUIRE_THROWS(parse_instruction("LUT3(a ^ d, I0, I1, T0)", 2, 1));
+}
+
+TEST_CASE("a lookup table is written as a shortest expression of its operands") {
+    REQUIRE(lut_table_expression(0x80) == "a & b & c");
+    REQUIRE(lut_table_expression(0xFE) == "a | b | c");
+    REQUIRE(lut_table_expression(0x40) == "a & b & ~c");
+    REQUIRE(lut_table_expression(0x1A) == "((a & b) | c) ^ a");
+    REQUIRE(lut_table_expression(0x96) == "a ^ b ^ c");
+    REQUIRE(lut_table_expression(0xe8) == "((a & b) | c) & (a | b)");
+    REQUIRE(lut_table_expression(0x44) == "b & ~c");
+    REQUIRE(lut_table_expression(0x7F) == "~(a & b & c)");
+    REQUIRE(lut_table_expression(0xF0) == "a");
+    REQUIRE(lut_table_expression(0x55) == "~c");
+    REQUIRE(lut_table_expression(kLutTableFalse) == "0x00");
+    REQUIRE(lut_table_expression(kLutTableTrue) == "0xff");
+    REQUIRE_THROWS(lut_table_expression(-1));
+    REQUIRE_THROWS(lut_table_expression(0x100));
+
+    // The fewest two-input operators that a formula for each table needs, with complements for free: the tables
+    // of k operators combine two tables whose operators sum to k - 1.
+    constexpr int unknown = -1;
+    std::array<int, 256> fewest;
+    fewest.fill(unknown);
+    for (const int table : {0xF0, 0xCC, 0xAA, 0x0F, 0x33, 0x55, 0x00, 0xFF}) fewest[static_cast<std::size_t>(table)] = 0;
+    for (int count = 1; std::ranges::count(fewest, unknown) != 0; ++count) {
+        REQUIRE(count < 8);
+        std::vector<int> found;
+        for (int first = 0; first < 256; ++first) {
+            for (int second = 0; second < 256; ++second) {
+                const int first_count = fewest[static_cast<std::size_t>(first)];
+                const int second_count = fewest[static_cast<std::size_t>(second)];
+                if (first_count == unknown || second_count == unknown || first_count + second_count + 1 != count) continue;
+                for (const int table : {first & second, first ^ second, first | second}) {
+                    if (fewest[static_cast<std::size_t>(table)] != unknown) continue;
+                    found.push_back(table);
+                    found.push_back(~table & 0xFF);
+                }
+            }
+        }
+        for (const int table : found) fewest[static_cast<std::size_t>(table)] = count;
+    }
+
+    for (int table = 0; table < 256; ++table) {
+        const std::string &text = lut_table_expression(table);
+        INFO(table << ": " << text);
+        REQUIRE(parse_lut_table(text) == table);
+        REQUIRE(std::ranges::count_if(text, [](char character) {
+                    return character == '&' || character == '^' || character == '|';
+                }) == fewest[static_cast<std::size_t>(table)]);
+        // No precedence is needed to read it: the operators at one level of parentheses are all the same.
+        std::vector<char> open{0};
+        for (const char character : text) {
+            if (character == '(') open.push_back(0);
+            if (character == ')') open.pop_back();
+            if (character != '&' && character != '^' && character != '|') continue;
+            REQUIRE((open.back() == 0 || open.back() == character));
+            open.back() = character;
+        }
+    }
+}
+
+TEST_CASE("programs are printed with lookup tables as expressions on request") {
+    const Program program{.instrs = {lut(0x96, 1, 2, 3), lut(0x44, 0, 1, 4), Instruction{kOpAnd, 4, 5}},
+                          .outputs = {4, 6}};
+    REQUIRE(format_instruction(program.instrs[0], 3) == "LUT3(0x96, I0, I1, I2)");
+    REQUIRE(format_instruction(program.instrs[0], 3, LutTableStyle::Expression) == "LUT3(a ^ b ^ c, I0, I1, I2)");
+    REQUIRE(format_instruction(program.instrs[1], 3, LutTableStyle::Expression) == "LUT3(b & ~c, 1, I0, T0)");
+    REQUIRE(format_instruction(program.instrs[2], 3, LutTableStyle::Expression) == "AND(T0, T1)");
+
+    std::ostringstream emitted;
+    emit_program(emitted, program, 3, LutTableStyle::Expression);
+    REQUIRE(emitted.str() ==
+            "T0: LUT3(a ^ b ^ c, I0, I1, I2)\nT1: LUT3(b & ~c, 1, I0, T0)\nT2: AND(T0, T1)\nOUT0: T0\nOUT1: T2\n");
+    REQUIRE(parse_program(emitted.str(), 3, 2).instrs == program.instrs);
+
+    // Every table survives the round trip through its expression.
+    for (int table = 0; table < 256; ++table) {
+        const Instruction instr = lut(table, 1, 2, 3);
+        REQUIRE(parse_instruction(format_instruction(instr, 3, LutTableStyle::Expression), 3, 0) == instr);
+    }
+}
+
 TEST_CASE("packed evaluation of random lookup-table programs matches the reference") {
     std::mt19937 rng(2024);
     for (int round = 0; round < 200; ++round) {
@@ -324,9 +440,22 @@ TEST_CASE("lookup tables are emitted as BLIF and as C++") {
     REQUIRE(cpp.str().find("const Word T0 = lut3<0x96, Word>(inputs[0], inputs[1], inputs[2]);") != std::string::npos);
     REQUIRE(cpp.str().find("lop3.b32") != std::string::npos);
 
-    std::ostringstream plain;
-    emit_program_cpp(plain, full_adder(), 3, "sample");
-    REQUIRE(plain.str().find("lut3") == std::string::npos);
+    // The same header with the tables as expressions over the tables of the operands.
+    std::ostringstream expressions;
+    emit_program_cpp(expressions, program, 3, "sample", LutTableStyle::Expression);
+    REQUIRE(expressions.str().find("constexpr unsigned int a = 0xF0, b = 0xCC, c = 0xAA;") != std::string::npos);
+    REQUIRE(expressions.str().find("const Word T0 = lut3<a ^ b ^ c, Word>(inputs[0], inputs[1], inputs[2]);") !=
+            std::string::npos);
+    REQUIRE(expressions.str().find("const Word T1 = lut3<b & ~c, Word>(") != std::string::npos);
+    REQUIRE(expressions.str().find("const Word T2 = lut3<0x00, Word>(") != std::string::npos);
+    REQUIRE(cpp.str().find("constexpr unsigned int a") == std::string::npos);
+
+    for (const LutTableStyle style : {LutTableStyle::Byte, LutTableStyle::Expression}) {
+        std::ostringstream plain;
+        emit_program_cpp(plain, full_adder(), 3, "sample", style);
+        REQUIRE(plain.str().find("lut3") == std::string::npos);
+        REQUIRE(plain.str().find("constexpr unsigned int a") == std::string::npos);
+    }
 }
 
 TEST_CASE("canonicalization folds complements, copies and constants into the lookup tables that read them") {
@@ -565,6 +694,20 @@ TEST_CASE("the command line keeps lookup tables behind --lut3") {
     std::vector<std::string> check_tables = check;
     check_tables.emplace_back("--lut3");
     REQUIRE(run(check_tables, tables.out).returncode == 0);
+
+    // --lut3-expressions spells the tables as expressions, which are read back like the bytes.
+    REQUIRE_FALSE(parse({"--dataset", "adder", "--lut3"}).lut3_expressions);
+    REQUIRE(parse({"--dataset", "adder", "--lut3", "--lut3-expressions"}).lut3_expressions);
+    const CliRun spelled =
+        run({"--dataset", "adder", "--instructions", "2", "--lut3", "--lut3-expressions", "--quiet"});
+    REQUIRE(spelled.returncode == 0);
+    REQUIRE(spelled.out.find("LUT3(a ^ b ^ c, I0, I1, I2)") != std::string::npos);
+    REQUIRE(spelled.out.find("0x") == std::string::npos);
+    REQUIRE(verify_program(parse_program(spelled.out, 3, 2), adder_config(2).examples, 3, 2).empty());
+    REQUIRE(run(check_tables, spelled.out).returncode == 0);
+    REQUIRE(run(check, spelled.out).returncode == 2);
+    // Without lookup tables there is nothing to spell.
+    REQUIRE(run({"--dataset", "adder", "--instructions", "5", "--lut3-expressions", "--quiet"}).out == gates.out);
 
     // Post-processing the five-gate adder with --lut3 gives the two tables.
     std::ostringstream five_gates;

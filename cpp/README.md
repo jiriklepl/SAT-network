@@ -134,6 +134,8 @@ When the total domain size exceeds `--max-materialized-examples` (default `65536
   verification oracle (packed simulation first, symbolic proof second).
 - `program.*`: program/data model, operator table, lookup tables and their normal form, invariant checks,
   text/BLIF/C++ emission, and packed verifier.
+- `lut_expression.*`: lookup tables as logic expressions of their operands (`--lut3-expressions`): the reader and
+  a shortest expression for each of the 256 tables.
 - `mask.*`: bit-packed example masks.
 - `analysis.*`: program analyses shared by scoring and the candidate generators (depths, cones, fanouts,
   transitive fanout, observability masks, ...).
@@ -262,6 +264,17 @@ OUT1: T1
 
 This is a full adder. The first argument is the table: for the values `a`, `b`, `c` of the three sources, in the order in which they are written, the result is bit `a << 2 | b << 1 | c` of the table, as in `lop3` and `vpternlog`. So `0x96` is the parity of the three sources and `0xe8` their majority. A table that depends on fewer than three sources has the constant `1` in its first slots: `LUT3(0x44, 1, I0, I1)` is `I0 and not I1`.
 
+`--lut3-expressions` writes the table as the operation that it computes instead, the way the [PTX documentation of `lop3`](https://docs.nvidia.com/cuda/parallel-thread-execution/index.html#logic-and-shift-instructions-lop3) describes one. `a`, `b` and `c` are the three sources in the order in which they are written, and the operators are `~`, `&`, `^` and `|` of C. The same full adder:
+
+```text
+T0: LUT3(a ^ b ^ c, I0, I1, I2)
+T1: LUT3(((a & b) | c) & (a | b), I0, I1, I2)
+OUT0: T0
+OUT1: T1
+```
+
+The table of an expression is that expression over the tables of the operands, `0xF0`, `0xCC` and `0xAA`, so `0x96`, `a ^ b ^ c` and `0xF0 ^ 0xCC ^ 0xAA` are one and the same table. Programs are read with any of these spellings, whether or not the option is given, and with the precedence of C (`a & b | c` is `(a & b) | c`). What is printed is one expression with the fewest two-input operators that the table allows, which is never more than four, and with as few complements as that leaves; it puts parentheses wherever two different operators meet. The two constant tables stay `0x00` and `0xff`.
+
 A result is printed with as few lookup tables as it needs: a table that computes AND, XOR or OR of two sources is written as that gate, and a complement as `XOR(1, x)`. A program in which nothing else occurs is therefore also a program without `--lut3`. `--assume` takes both spellings.
 
 With `--lut3`,
@@ -293,7 +306,7 @@ build/release/sat_synth_codegen --dataset gol --program path/to/program.txt --na
 
 The generator supports Life/GoL, Maze, Brian, Fire, Wire, Excitable, and Cyclic, including their compressed dataset variants. Use `--states N` for parameterized Excitable or Cyclic programs. Verification uses all materialized examples or the symbolic verifier for larger quantified domains. The output preserves AND/XOR/OR gates and can be evaluated on 32- or 64-bit words; the constant `1` means an all-ones word.
 
-A program with [lookup tables](#three-input-lookup-tables) needs no option here. Each table becomes a call of `lut3<table, Word>`, which the header defines: for CUDA device code it is the `lop3` instruction (two of them for a 64-bit word), and everywhere else a sum of the rows of the table, which is left to the compiler.
+A program with [lookup tables](#three-input-lookup-tables) needs no option here. Each table becomes a call of `lut3<table, Word>`, which the header defines: for CUDA device code it is the `lop3` instruction (two of them for a 64-bit word), and everywhere else a sum of the rows of the table, which is left to the compiler. `--lut3-expressions` spells the tables of the header as above, `lut3<a ^ b ^ c, Word>(...)`, with `a`, `b` and `c` declared as the tables of the operands; the tables themselves do not change.
 
 ## Test
 

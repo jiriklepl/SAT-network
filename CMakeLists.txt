@@ -84,6 +84,7 @@ add_library(sat_synth_core
   cpp/datasets.cpp
   cpp/encoding.cpp
   cpp/logging.cpp
+  cpp/lut_expression.cpp
   cpp/mask.cpp
   cpp/postprocess.cpp
   cpp/postprocess_canonical.cpp

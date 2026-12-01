@@ -46,6 +46,7 @@ int main(int argc, char **argv) {
             ("name", "Identifier for the generated rule", cxxopts::value<std::string>())
             ("output", "Generated header path", cxxopts::value<std::string>())
             ("states", "Number of automaton states", cxxopts::value<int>())
+            ("lut3-expressions", "Write lookup tables as logic expressions of their operands a, b, c instead of bytes")
             ("h,help", "Print usage");
         const auto args = options.parse(argc, argv);
         if (args.count("help") != 0) {
@@ -84,7 +85,8 @@ int main(int argc, char **argv) {
 
         std::ofstream output(args["output"].as<std::string>());
         if (!output) throw std::runtime_error("Could not open generated header for writing");
-        emit_program_cpp(output, program, specification.num_inputs, args["name"].as<std::string>());
+        emit_program_cpp(output, program, specification.num_inputs, args["name"].as<std::string>(),
+                         args.count("lut3-expressions") != 0 ? LutTableStyle::Expression : LutTableStyle::Byte);
         if (!output) throw std::runtime_error("Failed to write generated header");
         return 0;
     } catch (const std::exception &error) {

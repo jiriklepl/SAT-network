@@ -20,6 +20,8 @@ struct CliOptions {
     bool force_ordered = false;
     bool force_useful = false;
     bool lut3 = false;
+    // Print lookup tables as expressions of their operands instead of bytes.
+    bool lut3_expressions = false;
     std::optional<std::size_t> batch_size;
     bool do_all = false;
     bool cegis = false;

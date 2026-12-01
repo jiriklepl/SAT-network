@@ -92,6 +92,7 @@ cxxopts::Options make_options() {
         ("force-ordered", "Enable ordered-instruction constraints")
         ("force-useful", "Require every instruction to feed a later instruction or output")
         ("lut3", "Synthesize and post-process with three-input lookup tables (LUT3) in place of two-input gates")
+        ("lut3-expressions", "Write lookup tables as logic expressions of their operands a, b, c, as in LUT3(a ^ b ^ c, ...), instead of bytes")
         ("batch-size", "Number of examples to add per encoded batch", cxxopts::value<std::size_t>())
         ("do-all", "Synthesize for all example batches at once")
         ("cegis", "Use counterexample-guided solving")
@@ -260,6 +261,7 @@ CliOptions parse_args(int argc, char **argv) {
     options.force_ordered = parsed.contains("force-ordered");
     options.force_useful = parsed.contains("force-useful");
     options.lut3 = parsed.contains("lut3");
+    options.lut3_expressions = parsed.contains("lut3-expressions");
     if (parsed.contains("batch-size")) options.batch_size = parsed["batch-size"].as<std::size_t>();
     options.do_all = parsed.contains("do-all");
     options.cegis = parsed.contains("cegis");
@@ -383,11 +385,12 @@ int run_cli(int argc, char **argv, std::istream &in, std::ostream &out, std::ost
 
         logger.log(1, "Built program structure with " + std::to_string(cfg.instructions) + " instructions");
         const SolveResult result = solve_config(cfg, solve_options);
+        const LutTableStyle table_style = cli.lut3_expressions ? LutTableStyle::Expression : LutTableStyle::Byte;
         if (result.status == SolveStatus::Sat) {
             if (cli.output_blif) {
                 emit_program_blif(out, *result.program, cfg.num_inputs);
             } else {
-                emit_program(out, *result.program, cfg.num_inputs);
+                emit_program(out, *result.program, cfg.num_inputs, table_style);
             }
             logger.log(1, "SAT in " + std::to_string(result.elapsed_seconds) + " seconds");
             return exit_with_profile(0);
@@ -397,7 +400,7 @@ int run_cli(int argc, char **argv, std::istream &in, std::ostream &out, std::ost
                 if (cli.output_blif) {
                     emit_program_blif(out, *result.program, cfg.num_inputs);
                 } else {
-                    emit_program(out, *result.program, cfg.num_inputs);
+                    emit_program(out, *result.program, cfg.num_inputs, table_style);
                 }
             }
             err << "Total mismatches: " << result.mismatch_count << "\n";
