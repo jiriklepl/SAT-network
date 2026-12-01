@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
-#SBATCH --job-name=sat_network
-#SBATCH --output=logs/sat_network_%j.out
-#SBATCH --error=logs/sat_network_%j.err
+#SBATCH --job-name=sat_synth
+#SBATCH --output=logs/sat_synth_%j.out
+#SBATCH --error=logs/sat_synth_%j.err
 #SBATCH --time=7-00:00:00
 #SBATCH --partition=mpi-homo-long
 #SBATCH --ntasks=1

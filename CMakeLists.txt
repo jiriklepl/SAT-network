@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(sat_network_cpp LANGUAGES CXX)
+project(sat_synth LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
