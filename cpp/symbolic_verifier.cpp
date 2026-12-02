@@ -381,6 +381,22 @@ struct [[maybe_unused, nodiscard]] SolverScope {
     SolverScope &operator=(SolverScope &&) = delete;
 };
 
+// The value of a lookup table as a multiplexer tree over its rows, one level per operand; the last operand is folded
+// into the leaves. `row` holds the values of the operands before `slot`.
+z3::expr lut_mux(z3::context &ctx, int table, std::span<const z3::expr, kLutOperands> selects, int slot = 0,
+                 int row = 0) {
+    const auto row_value = [&](int index) { return ((table >> index) & 1) != 0; };
+    const z3::expr &select = selects[static_cast<std::size_t>(slot)];
+    const int if_set_row = row | lut_slot_bit(slot);
+    if (slot + 1 == kLutOperands) {
+        if (row_value(row) == row_value(if_set_row)) return ctx.bool_val(row_value(row));
+        return row_value(if_set_row) ? select : !select;
+    }
+    const z3::expr if_clear = lut_mux(ctx, table, selects, slot + 1, row);
+    const z3::expr if_set = lut_mux(ctx, table, selects, slot + 1, if_set_row);
+    return z3::ite(select, if_set, if_clear);
+}
+
 }  // namespace
 
 SymbolicVerifier::SymbolicVerifier(std::shared_ptr<const QuantifiedSpec> spec)
@@ -505,22 +521,8 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
                 wires.push_back(left || right);
                 break;
             case kOpLut: {
-                // A multiplexer tree over the rows of the table, one level per operand; the last operand is
-                // folded into the leaves. `row` holds the values of the operands before `slot`.
                 const std::array<z3::expr, kLutOperands> selects{left, right, wire(instr.s3)};
-                const auto row_value = [&](int row) { return ((instr.table >> row) & 1) != 0; };
-                const auto rows = [&](this auto &self, int slot, int row) -> z3::expr {
-                    const z3::expr &select = selects[static_cast<std::size_t>(slot)];
-                    const int if_set_row = row | lut_slot_bit(slot);
-                    if (slot + 1 == kLutOperands) {
-                        if (row_value(row) == row_value(if_set_row)) return ctx_.bool_val(row_value(row));
-                        return row_value(if_set_row) ? select : !select;
-                    }
-                    const z3::expr if_clear = self(slot + 1, row);
-                    const z3::expr if_set = self(slot + 1, if_set_row);
-                    return z3::ite(select, if_set, if_clear);
-                };
-                wires.push_back(rows(0, 0));
+                wires.push_back(lut_mux(ctx_, instr.table, selects));
                 break;
             }
             default:
