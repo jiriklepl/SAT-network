@@ -112,6 +112,8 @@ A dataset config can either provide explicit `examples` or a declarative quantif
   - Bitwise: `|`, `^`, `&`, `~`, `<<`, `>>`
   - Comparisons: `==`, `!=`, `<`, `<=`, `>`, `>=`
   - Arithmetic: `+`, `-`, `*`, `/` (truncating integer division), `%` (modulo)
+
+  Integers have 64 bits in two's complement. Arithmetic wraps around, `>>` keeps the sign, and a shift by 64 or more (or by a negative count) shifts every bit out. Dividing by zero is an error.
 - **Built-in Functions**:
   - `required_bits(n)`: Minimum bit width needed to represent states `0 .. n - 1` (`max(1, bit_width(n - 1))`).
   - `popcount(x)`: 64-bit population count of `x`.

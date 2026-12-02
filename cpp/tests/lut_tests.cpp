@@ -540,7 +540,7 @@ TEST_CASE("the solver synthesizes lookup tables only when asked to") {
     parity.num_inputs = 2;
     parity.num_outputs = 1;
     parity.instructions = 1;
-    parity.examples = {{{false, false}, {false}}, {{false, true}, {true}}, {{true, false}, {true}}, {{true, true}, {false}}};
+    parity.examples = {make_example("00", "0"), make_example("01", "1"), make_example("10", "1"), make_example("11", "0")};
     const SolveResult gate = solve_config(parity, lut_options);
     REQUIRE(gate.status == SolveStatus::Sat);
     REQUIRE(gate.program->instrs == std::vector<Instruction>{{kOpXor, 1, 2}});

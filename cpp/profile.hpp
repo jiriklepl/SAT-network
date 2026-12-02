@@ -13,6 +13,25 @@ inline double elapsed_seconds(Clock::time_point start) {
     return std::chrono::duration<double>(Clock::now() - start).count();
 }
 
+// Adds the time from its construction to the end of its scope to `*seconds`, if there is such a counter.
+class [[nodiscard, maybe_unused]] ScopedTimer {
+public:
+    explicit ScopedTimer(double *seconds) : seconds_(seconds) {}
+    ~ScopedTimer() {
+        if (seconds_ != nullptr) *seconds_ += elapsed_seconds(start_);
+    }
+
+    ScopedTimer(const ScopedTimer &) = delete;
+    ScopedTimer(ScopedTimer &&) = delete;
+
+    ScopedTimer &operator=(const ScopedTimer &) = delete;
+    ScopedTimer &operator=(ScopedTimer &&) = delete;
+
+private:
+    double *seconds_;
+    Clock::time_point start_ = Clock::now();
+};
+
 // Post-process candidate generators, in the order in which they run.
 enum class PostProcessGenerator : std::uint8_t {
     Substitution,

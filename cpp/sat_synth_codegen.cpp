@@ -4,35 +4,39 @@
 
 #include <cxxopts.hpp>
 
+#include <format>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
 
 namespace {
 
+// The number of cell states of an automaton: fixed, or `--states` within [minimum, ...) with a default.
 struct DatasetInfo {
     int default_states;
-    bool configurable_states;
+    // The fewest states that `--states` may ask for; unset if the automaton has a fixed number of states.
+    std::optional<int> minimum_states = std::nullopt;
 };
 
 const std::unordered_map<std::string, DatasetInfo> supported_datasets{
-    {"gol", {2, false}},
-    {"life", {2, false}},
-    {"life-compressed", {2, false}},
-    {"maze", {2, false}},
-    {"maze-compressed", {2, false}},
-    {"brian", {3, false}},
-    {"brian-compressed", {3, false}},
-    {"fire", {4, false}},
-    {"fire-compressed", {4, false}},
-    {"wire", {4, false}},
-    {"wire-compressed", {4, false}},
-    {"excitable", {8, true}},
-    {"excitable-compressed", {8, true}},
-    {"cyclic", {32, true}},
-    {"cyclic-compressed", {32, true}},
+    {"gol", {.default_states = 2}},
+    {"life", {.default_states = 2}},
+    {"life-compressed", {.default_states = 2}},
+    {"maze", {.default_states = 2}},
+    {"maze-compressed", {.default_states = 2}},
+    {"brian", {.default_states = 3}},
+    {"brian-compressed", {.default_states = 3}},
+    {"fire", {.default_states = 4}},
+    {"fire-compressed", {.default_states = 4}},
+    {"wire", {.default_states = 4}},
+    {"wire-compressed", {.default_states = 4}},
+    {"excitable", {.default_states = 8, .minimum_states = 3}},
+    {"excitable-compressed", {.default_states = 8, .minimum_states = 3}},
+    {"cyclic", {.default_states = 32, .minimum_states = 2}},
+    {"cyclic-compressed", {.default_states = 32, .minimum_states = 2}},
 };
 
 }  // namespace
@@ -59,15 +63,18 @@ int main(int argc, char **argv) {
 
         const std::string dataset = args["dataset"].as<std::string>();
         const auto entry = supported_datasets.find(dataset);
-        if (entry == supported_datasets.end()) throw std::runtime_error("Unsupported cellular automaton dataset: " + dataset);
-        const int states = args.count("states") != 0 ? args["states"].as<int>() : entry->second.default_states;
-        const int minimum_states = dataset.starts_with("excitable") ? 3 : 2;
-        if (states < minimum_states || (!entry->second.configurable_states && states != entry->second.default_states)) {
-            throw std::runtime_error("Invalid state count for dataset: " + dataset);
+        if (entry == supported_datasets.end()) {
+            throw std::runtime_error(std::format("Unsupported cellular automaton dataset: {}", dataset));
+        }
+        const DatasetInfo &info = entry->second;
+        const int states = args.count("states") != 0 ? args["states"].as<int>() : info.default_states;
+        if (states < info.minimum_states.value_or(info.default_states) ||
+            (!info.minimum_states.has_value() && states != info.default_states)) {
+            throw std::runtime_error(std::format("Invalid state count for dataset: {}", dataset));
         }
 
         nlohmann::json config = default_dataset_config(dataset);
-        if (entry->second.configurable_states) config[dataset]["states"] = states;
+        if (info.minimum_states.has_value()) config[dataset]["states"] = states;
         const Config specification = build_dataset_from_config(config);
         std::ifstream input(args["program"].as<std::string>());
         if (!input) throw std::runtime_error("Could not open program file");

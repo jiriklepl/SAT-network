@@ -12,14 +12,20 @@
 
 namespace {
 
-std::size_t word_count(unsigned width) {
-    return (static_cast<std::size_t>(width) + 63) / 64;
+constexpr std::uint64_t kAllOnesWord = ~std::uint64_t{0};
+
+std::size_t word_count(std::size_t width) {
+    return (width + kMaskWordBits - 1) / kMaskWordBits;
 }
 
-std::uint64_t high_word_mask(unsigned width) {
-    const unsigned used = width % 64;
-    if (used == 0) return ~std::uint64_t{0};
-    return (std::uint64_t{1} << used) - 1;
+std::uint64_t bit_in_word(std::size_t idx) {
+    return std::uint64_t{1} << (idx % kMaskWordBits);
+}
+
+// The bits of the last word that a mask of `width` bits uses.
+std::uint64_t high_word_mask(std::size_t width) {
+    const std::size_t used = width % kMaskWordBits;
+    return used == 0 ? kAllOnesWord : bit_in_word(used) - 1;
 }
 
 void require_same_width(const PackedMask &left, const PackedMask &right) {
@@ -67,23 +73,23 @@ bool PackedMask::test(std::size_t idx) const {
     if (idx >= width_) {
         throw std::out_of_range("PackedMask bit index out of range");
     }
-    return ((words_[idx / 64] >> (idx % 64)) & std::uint64_t{1}) != 0;
+    return (words_[idx / kMaskWordBits] & bit_in_word(idx)) != 0;
 }
 
 void PackedMask::set(std::size_t idx) {
     if (idx >= width_) {
         throw std::out_of_range("PackedMask bit index out of range");
     }
-    words_[idx / 64] |= std::uint64_t{1} << (idx % 64);
+    words_[idx / kMaskWordBits] |= bit_in_word(idx);
 }
 
 void PackedMask::push_back(bool bit) {
     const std::size_t idx = width_++;
-    if (idx % 64 == 0) {
+    if (idx % kMaskWordBits == 0) {
         words_.push_back(0);
     }
     if (bit) {
-        words_[idx / 64] |= std::uint64_t{1} << (idx % 64);
+        words_[idx / kMaskWordBits] |= bit_in_word(idx);
     }
 }
 
@@ -92,9 +98,8 @@ std::vector<std::size_t> PackedMask::set_bit_indices() const {
     for (std::size_t word_idx = 0; word_idx < words_.size(); ++word_idx) {
         std::uint64_t word = words_[word_idx];
         while (word != 0) {
-            const unsigned bit = std::countr_zero(word);
-            const std::size_t idx = word_idx * 64 + bit;
-            if (idx < width_) indices.push_back(idx);
+            // Bits beyond the width are always clear, see `trim_unused_bits`.
+            indices.push_back(word_idx * kMaskWordBits + static_cast<std::size_t>(std::countr_zero(word)));
             word &= word - 1;
         }
     }
@@ -106,23 +111,15 @@ PackedMask PackedMask::slice(std::size_t start, std::size_t count) const {
         throw std::out_of_range("PackedMask slice start out of range");
     }
     const std::size_t actual_count = std::min<std::size_t>(count, width_ - start);
-    if (actual_count == 0) return PackedMask(0);
-    if (start % 64 == 0) {
-        const std::size_t first_word = start / 64;
-        const std::size_t num_words = (actual_count + 63) / 64;
-        std::vector<std::uint64_t> words(num_words, 0);
-        for (std::size_t w = 0; w < num_words; ++w) {
-            words[w] = word(first_word + w);
-        }
-        return PackedMask(static_cast<unsigned>(actual_count), std::move(words));
+    const std::size_t first_word = start / kMaskWordBits;
+    const std::size_t shift = start % kMaskWordBits;
+    std::vector<std::uint64_t> words(word_count(actual_count));
+    for (std::size_t w = 0; w < words.size(); ++w) {
+        words[w] = word(first_word + w) >> shift;
+        // The rest of the word comes from the low bits of the next one; `word` is zero past the end.
+        if (shift != 0) words[w] |= word(first_word + w + 1) << (kMaskWordBits - shift);
     }
-    PackedMask dst(static_cast<unsigned>(actual_count));
-    for (std::size_t idx = 0; idx < actual_count; ++idx) {
-        if (test(start + idx)) {
-            dst.set(idx);
-        }
-    }
-    return dst;
+    return {static_cast<unsigned>(actual_count), std::move(words)};
 }
 
 PackedMask PackedMask::operator~() const {
@@ -139,7 +136,6 @@ PackedMask &PackedMask::operator&=(const PackedMask &other) {
     for (std::size_t idx = 0; idx < words_.size(); ++idx) {
         words_[idx] &= other.words_[idx];
     }
-    trim_unused_bits();
     return *this;
 }
 
@@ -148,7 +144,6 @@ PackedMask &PackedMask::operator|=(const PackedMask &other) {
     for (std::size_t idx = 0; idx < words_.size(); ++idx) {
         words_[idx] |= other.words_[idx];
     }
-    trim_unused_bits();
     return *this;
 }
 
@@ -157,10 +152,11 @@ PackedMask &PackedMask::operator^=(const PackedMask &other) {
     for (std::size_t idx = 0; idx < words_.size(); ++idx) {
         words_[idx] ^= other.words_[idx];
     }
-    trim_unused_bits();
     return *this;
 }
 
+// Every mask keeps the bits beyond its width clear. Only the constructor from words and the complement can set
+// them; the other operations preserve the invariant.
 void PackedMask::trim_unused_bits() {
     if (!words_.empty()) {
         words_.back() &= high_word_mask(width_);
@@ -191,7 +187,7 @@ PackedMask operator^(PackedMask left, const PackedMask &right) {
 }
 
 PackedMask all_ones(unsigned width) {
-    std::vector<std::uint64_t> words(word_count(width), ~std::uint64_t{0});
+    std::vector<std::uint64_t> words(word_count(width), kAllOnesWord);
     return {width, std::move(words)};
 }
 

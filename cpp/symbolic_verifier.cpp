@@ -10,6 +10,8 @@
 #include <cstdint>
 
 #include <algorithm>
+#include <array>
+#include <format>
 #include <optional>
 #include <set>
 #include <span>
@@ -22,6 +24,10 @@
 namespace {
 
 constexpr unsigned kWidth = 32;  // every integer expression is lowered to a 32-bit signed bit-vector
+// Quantified variables range over [0, 2^kMaxQuantifiedBits], below the sign bit of a lowered integer.
+constexpr unsigned kMaxQuantifiedBits = 30;
+constexpr std::int64_t kMaxQuantifiedValue = std::int64_t{1} << kMaxQuantifiedBits;
+static_assert(kMaxQuantifiedBits < kWidth - 1);
 
 using Bit = std::pair<z3::expr, z3::expr>;  // (value, care)
 
@@ -362,27 +368,31 @@ unsigned bits_for_max(std::int64_t max_value) {
         1U, static_cast<unsigned>(std::bit_width(static_cast<std::uint64_t>(std::max<std::int64_t>(0, max_value)))));
 }
 
-struct SolverScope {
+struct [[maybe_unused, nodiscard]] SolverScope {
     z3::solver &solver;
+
     explicit SolverScope(z3::solver &s) : solver(s) { solver.push(); }
     ~SolverScope() { solver.pop(); }
 
     SolverScope(const SolverScope &) = delete;
+    SolverScope(SolverScope &&) = delete;
+
     SolverScope &operator=(const SolverScope &) = delete;
+    SolverScope &operator=(SolverScope &&) = delete;
 };
 
 }  // namespace
 
 SymbolicVerifier::SymbolicVerifier(std::shared_ptr<const QuantifiedSpec> spec)
-    : spec_(std::move(spec)), solver_(ctx_, "QF_BV") {
+    : spec_(std::move(spec)), solver_(make_solver(ctx_)) {
     if (!spec_) throw std::invalid_argument("SymbolicVerifier requires a quantified dataset spec");
-    solver_ = make_solver(ctx_, "simple-tactic");
     Lowering lowering(ctx_, *spec_);
 
     // Declares one narrow variable per quantified scalar/cell and constrains it to [start, end).
-    auto declare_range = [&](const std::string &name, std::int64_t start, std::int64_t end) -> z3::expr {
-        if (start < 0 || end > (std::int64_t{1} << 30)) {
-            throw std::runtime_error("quantifier domain is outside the supported symbolic range [0, 2^30]");
+    const auto declare_range = [&](const std::string &name, std::int64_t start, std::int64_t end) -> z3::expr {
+        if (start < 0 || end > kMaxQuantifiedValue) {
+            throw std::runtime_error(std::format(
+                "quantifier domain is outside the supported symbolic range [0, 2^{}]", kMaxQuantifiedBits));
         }
         if (end <= start) {
             domain_constraints_.push_back(ctx_.bool_val(false));
@@ -394,14 +404,15 @@ SymbolicVerifier::SymbolicVerifier(std::shared_ptr<const QuantifiedSpec> spec)
         if (end < (std::int64_t{1} << width)) domain_constraints_.push_back(z3::ult(raw, ctx_.bv_val(end, width)));
         return raw;
     };
-    auto widen = [&](const z3::expr &raw) { return z3::zext(raw, kWidth - raw.get_sort().bv_size()); };
+    const auto scalar_name = [](std::size_t slot) { return std::format("q_s{}", slot); };
+    const auto widen = [&](const z3::expr &raw) { return z3::zext(raw, kWidth - raw.get_sort().bv_size()); };
 
     for (const Quantifier &quantifier : spec_->quantifiers) {
         std::visit(
             [&](const auto &q) {
                 using T = std::decay_t<decltype(q)>;
                 if constexpr (std::is_same_v<T, Quantifier::Range>) {
-                    const z3::expr raw = declare_range("q_s" + std::to_string(q.slot), q.start, q.end);
+                    const z3::expr raw = declare_range(scalar_name(q.slot), q.start, q.end);
                     lowering.bind_scalar(q.slot, widen(raw));
                     bindings_.push_back({VarBinding::Kind::Scalar, q.slot, 0, raw});
                 } else if constexpr (std::is_same_v<T, Quantifier::Values>) {
@@ -410,13 +421,13 @@ SymbolicVerifier::SymbolicVerifier(std::shared_ptr<const QuantifiedSpec> spec)
                     }
                     std::int64_t max_value = 0;
                     for (const std::int64_t value : q.values) {
-                        if (value < 0 || value > (std::int64_t{1} << 30)) {
+                        if (value < 0 || value > kMaxQuantifiedValue) {
                             throw std::runtime_error("quantifier value is outside the supported symbolic range");
                         }
                         max_value = std::max(max_value, value);
                     }
                     const unsigned width = bits_for_max(max_value);
-                    const z3::expr raw = ctx_.bv_const(("q_s" + std::to_string(q.slot)).c_str(), width);
+                    const z3::expr raw = ctx_.bv_const(scalar_name(q.slot).c_str(), width);
                     z3::expr any = ctx_.bool_val(false);
                     for (const std::int64_t value : q.values) any = any || (raw == ctx_.bv_val(value, width));
                     domain_constraints_.push_back(any);
@@ -425,7 +436,7 @@ SymbolicVerifier::SymbolicVerifier(std::shared_ptr<const QuantifiedSpec> spec)
                 } else {
                     for (std::size_t cell = 0; cell < q.size; ++cell) {
                         const z3::expr raw = declare_range(
-                            "q_t" + std::to_string(q.tuple_slot) + "_" + std::to_string(cell), q.start, q.end);
+                            std::format("q_t{}_{}", q.tuple_slot, cell), q.start, q.end);
                         lowering.bind_tuple_cell(q.tuple_slot, widen(raw));
                         bindings_.push_back({VarBinding::Kind::TupleCell, q.tuple_slot, cell, raw});
                     }
@@ -462,7 +473,7 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
                                                             std::optional<int> timeout_ms, ProfileData *profile,
                                                             bool *timed_out) {
     if (timed_out != nullptr) *timed_out = false;
-    const auto start = Clock::now();
+    const ScopedTimer timer(profile == nullptr ? nullptr : &profile->symbolic_verifier_seconds);
     const int num_inputs = spec_->num_inputs;
     const int num_outputs = spec_->num_outputs;
     if (static_cast<int>(program.outputs.size()) != num_outputs) {
@@ -474,7 +485,7 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
     wires.reserve(1 + input_values_.size() + program.instrs.size());
     wires.push_back(ctx_.bool_val(true));
     for (const z3::expr &input : input_values_) wires.push_back(input);
-    auto wire = [&](int source) -> const z3::expr & {
+    const auto wire = [&](int source) -> const z3::expr & {
         if (source < 0 || static_cast<std::size_t>(source) >= wires.size()) {
             throw std::invalid_argument("program references an undefined source");
         }
@@ -494,15 +505,22 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
                 wires.push_back(left || right);
                 break;
             case kOpLut: {
-                // A multiplexer tree over the rows of the table, with the third operand at the leaves.
-                const z3::expr third = wire(instr.s3);
-                const auto leaf = [&](int rows) {
-                    const bool if_false = ((instr.table >> rows) & 1) != 0;
-                    const bool if_true = ((instr.table >> (rows + 1)) & 1) != 0;
-                    if (if_false == if_true) return ctx_.bool_val(if_true);
-                    return if_true ? third : !third;
+                // A multiplexer tree over the rows of the table, one level per operand; the last operand is
+                // folded into the leaves. `row` holds the values of the operands before `slot`.
+                const std::array<z3::expr, kLutOperands> selects{left, right, wire(instr.s3)};
+                const auto row_value = [&](int row) { return ((instr.table >> row) & 1) != 0; };
+                const auto rows = [&](this auto &self, int slot, int row) -> z3::expr {
+                    const z3::expr &select = selects[static_cast<std::size_t>(slot)];
+                    const int if_set_row = row | lut_slot_bit(slot);
+                    if (slot + 1 == kLutOperands) {
+                        if (row_value(row) == row_value(if_set_row)) return ctx_.bool_val(row_value(row));
+                        return row_value(if_set_row) ? select : !select;
+                    }
+                    const z3::expr if_clear = self(slot + 1, row);
+                    const z3::expr if_set = self(slot + 1, if_set_row);
+                    return z3::ite(select, if_set, if_clear);
                 };
-                wires.push_back(z3::ite(left, z3::ite(right, leaf(6), leaf(4)), z3::ite(right, leaf(2), leaf(0))));
+                wires.push_back(rows(0, 0));
                 break;
             }
             default:
@@ -518,7 +536,7 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
 
     std::vector<Example> counterexamples;
     {
-        SolverScope scope(solver_);
+        const SolverScope scope(solver_);
         if (timeout_ms.has_value()) {
             if (*timeout_ms <= 0) {
                 if (timed_out != nullptr) *timed_out = true;
@@ -532,16 +550,8 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
 
         const z3::check_result result = solver_.check();
         if (profile != nullptr) ++profile->symbolic_verifier_checks;
-        if (result == z3::unsat) {
-            if (profile != nullptr) {
-                profile->symbolic_verifier_seconds += elapsed_seconds(start);
-            }
-            return counterexamples;
-        }
+        if (result == z3::unsat) return counterexamples;
         if (result != z3::sat) {
-            if (profile != nullptr) {
-                profile->symbolic_verifier_seconds += elapsed_seconds(start);
-            }
             if (timeout_ms.has_value() && timed_out != nullptr) {
                 *timed_out = true;
                 return counterexamples;
@@ -627,10 +637,7 @@ std::vector<Example> SymbolicVerifier::find_counterexamples(const Program &progr
         }
     }
 
-    if (profile != nullptr) {
-        profile->symbolic_verifier_seconds += elapsed_seconds(start);
-        profile->symbolic_counterexamples += counterexamples.size();
-    }
+    if (profile != nullptr) profile->symbolic_counterexamples += counterexamples.size();
     return counterexamples;
 }
 

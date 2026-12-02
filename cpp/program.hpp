@@ -30,6 +30,7 @@ constexpr int kOpOr = 2;
 // A lookup table over three operands, see `Instruction`. Programs only contain it when the user asks for it
 // (`--lut3`): `ProgramSpec::lut3`.
 constexpr int kOpLut = 3;
+constexpr int kGateOperands = 2;
 constexpr int kLutOperands = 3;
 constexpr int kLutRows = 1 << kLutOperands;
 constexpr int kLutTableMask = (1 << kLutRows) - 1;
@@ -73,6 +74,11 @@ struct ProgramSpec {
         return temp_source(program_length, num_inputs);
     }
 
+    // The number of operands of every instruction.
+    constexpr int operand_slots() const {
+        return lut3 ? kLutOperands : kGateOperands;
+    }
+
     constexpr unsigned idx_bits() const {
         const int max_idx = std::max(0, total_sources() - 1);
         const unsigned bits = std::bit_width(static_cast<unsigned>(max_idx));
@@ -80,9 +86,18 @@ struct ProgramSpec {
     }
 };
 
-constexpr ProgramSpec make_program_spec(const Config &cfg) {
-    return {.num_inputs = cfg.num_inputs, .num_outputs = cfg.num_outputs, .program_length = cfg.instructions};
+constexpr ProgramSpec make_program_spec(const Config &cfg, bool lut3 = false) {
+    return {.num_inputs = cfg.num_inputs,
+            .num_outputs = cfg.num_outputs,
+            .program_length = cfg.instructions,
+            .lut3 = lut3};
 }
+
+// The solvers that `make_solver` (encoding.hpp) knows, by their `--solver` names.
+inline constexpr std::string_view kSolverZ3 = "z3";
+inline constexpr std::string_view kSolverSimpleTactic = "simple-tactic";
+inline constexpr std::string_view kSolverCtxSimplifyTactic = "ctx-simplify-tactic";
+inline constexpr std::string_view kDefaultSolver = kSolverSimpleTactic;
 
 struct EncodingOptions {
     bool encode_boolean = false;
@@ -106,7 +121,14 @@ struct Instruction {
 struct Program {
     std::vector<Instruction> instrs;
     std::vector<int> outputs;
+
+    friend bool operator==(const Program &, const Program &) = default;
 };
+
+// The number of sources of `program`: the constant, the inputs and the instructions.
+constexpr int source_count(const Program &program, int num_inputs) noexcept {
+    return temp_source(static_cast<int>(program.instrs.size()), num_inputs);
+}
 
 // The operands that an instruction reads: two, or three for a lookup table.
 struct Operands {
@@ -118,7 +140,7 @@ struct Operands {
 };
 
 constexpr Operands operands(const Instruction &instr) noexcept {
-    return {.sources = {instr.s1, instr.s2, instr.s3}, .count = instr.op == kOpLut ? kLutOperands : 2};
+    return {.sources = {instr.s1, instr.s2, instr.s3}, .count = instr.op == kOpLut ? kLutOperands : kGateOperands};
 }
 
 // Calls `visit` with a reference to every operand that `instr` reads.
@@ -162,6 +184,15 @@ constexpr int lut_cofactor(int table, int slot, bool value) noexcept {
     return result;
 }
 
+// The table that copies the operand in `slot`: 0xF0, 0xCC and 0xAA.
+constexpr int lut_operand_table(int slot) noexcept {
+    int table = 0;
+    for (int row = 0; row < kLutRows; ++row) {
+        if ((row & lut_slot_bit(slot)) != 0) table |= 1 << row;
+    }
+    return table;
+}
+
 constexpr bool lut_depends_on(int table, int slot) noexcept {
     return lut_cofactor(table, slot, false) != lut_cofactor(table, slot, true);
 }
@@ -189,14 +220,19 @@ constexpr int lut_swap_operands(int table, int first, int second) noexcept {
     return result;
 }
 
+// The examples of one 64-example word of three packed masks on which the operands select `row` of a lookup table.
+constexpr std::uint64_t lut_row_word(int row, std::uint64_t first, std::uint64_t second,
+                                     std::uint64_t third) noexcept {
+    return ((row & lut_slot_bit(0)) != 0 ? first : ~first) & ((row & lut_slot_bit(1)) != 0 ? second : ~second) &
+           ((row & lut_slot_bit(2)) != 0 ? third : ~third);
+}
+
 // Applies a lookup table to one 64-example word of three packed masks.
 constexpr std::uint64_t apply_lut_word(int table, std::uint64_t first, std::uint64_t second,
                                        std::uint64_t third) noexcept {
     std::uint64_t result = 0;
     for (int row = 0; row < kLutRows; ++row) {
-        if (((table >> row) & 1) == 0) continue;
-        result |= ((row & 4) != 0 ? first : ~first) & ((row & 2) != 0 ? second : ~second) &
-                  ((row & 1) != 0 ? third : ~third);
+        if (((table >> row) & 1) != 0) result |= lut_row_word(row, first, second, third);
     }
     return result;
 }
@@ -240,15 +276,15 @@ constexpr Instruction normalize_lut(Instruction instr) noexcept {
     return {.op = kOpLut, .s1 = sources[0], .s2 = sources[1], .s3 = sources[2], .table = table};
 }
 
-// Tables of the two-input gates over the last two slots, with the constant in the first one.
-constexpr int kLutTableAnd = 0x88;
-constexpr int kLutTableXor = 0x66;
-constexpr int kLutTableOr = 0xee;
-// Tables over the last slot alone.
-constexpr int kLutTableCopy = 0xaa;
-constexpr int kLutTableNot = 0x55;
-constexpr int kLutTableFalse = 0x00;
-constexpr int kLutTableTrue = 0xff;
+// Tables of the two-input gates over the last two slots, with the constant in the first one: 0x88, 0x66, 0xEE.
+constexpr int kLutTableAnd = lut_operand_table(1) & lut_operand_table(2);
+constexpr int kLutTableXor = lut_operand_table(1) ^ lut_operand_table(2);
+constexpr int kLutTableOr = lut_operand_table(1) | lut_operand_table(2);
+// Tables over the last slot alone: 0xAA and 0x55.
+constexpr int kLutTableCopy = lut_operand_table(2);
+constexpr int kLutTableNot = ~kLutTableCopy & kLutTableMask;
+constexpr int kLutTableFalse = 0;
+constexpr int kLutTableTrue = kLutTableMask;
 
 // `instr` as a normalized lookup table.
 constexpr Instruction to_lut(const Instruction &instr) noexcept {
@@ -306,6 +342,13 @@ PackedMask apply_operator_mask(int code, const PackedMask &left, const PackedMas
 // The value of `instr` given the values of its operands; `third` is only read by a lookup table.
 PackedMask apply_instruction_mask(const Instruction &instr, const PackedMask &first, const PackedMask &second,
                                   const PackedMask &third);
+// The value of `instr` when `value_of(source)` is the value of a source. Only a lookup table has a third operand;
+// a gate leaves `s3` unspecified, so it is not looked up.
+template <typename ValueOf>
+PackedMask evaluate_instruction(const Instruction &instr, const ValueOf &value_of) {
+    return apply_instruction_mask(instr, value_of(instr.s1), value_of(instr.s2),
+                                  value_of(instr.op == kOpLut ? instr.s3 : instr.s2));
+}
 std::string format_source(int idx, int num_inputs);
 int parse_source(std::string_view text, int num_inputs, std::optional<int> max_program_length = std::nullopt);
 

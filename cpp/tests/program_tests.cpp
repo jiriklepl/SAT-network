@@ -5,6 +5,7 @@
 
 #include <cstddef>
 
+#include <exception>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -89,26 +90,26 @@ TEST_CASE("program BLIF emission matches supported logic gates") {
 
 TEST_CASE("spec BLIF export emits truth table and rejects don't-cares") {
     std::vector<Example> examples = {
-        {{false, false}, {false}},
-        {{false, true}, {true}},
-        {{true, false}, {true}},
-        {{true, true}, {false}},
+        make_example("00", "0"),
+        make_example("01", "1"),
+        make_example("10", "1"),
+        make_example("11", "0"),
     };
     std::ostringstream emitted;
     export_spec_blif(emitted, examples, 2, 1);
     REQUIRE(emitted.str() ==
             ".model synth_program\n.inputs I0 I1\n.outputs OUT0\n.names I0 I1 OUT0\n01 1\n10 1\n.end\n");
 
-    std::vector<Example> dont_care = {{{false}, {std::nullopt}}};
+    std::vector<Example> dont_care = {make_example({false}, {std::nullopt})};
     REQUIRE_THROWS(export_spec_blif(emitted, dont_care, 1, 1));
 }
 
 TEST_CASE("packed verification accepts valid XOR and reports mismatches") {
     std::vector<Example> examples = {
-        {{false, false}, {false}},
-        {{false, true}, {true}},
-        {{true, false}, {true}},
-        {{true, true}, {false}},
+        make_example("00", "0"),
+        make_example("01", "1"),
+        make_example("10", "1"),
+        make_example("11", "0"),
     };
 
     const Program xor_program{{Instruction{kOpXor, 1, 2}}, {3}};
@@ -121,8 +122,8 @@ TEST_CASE("packed verification accepts valid XOR and reports mismatches") {
 
 TEST_CASE("packed verification respects don't-care output masks") {
     std::vector<Example> examples = {
-        {{false}, {std::nullopt}},
-        {{true}, {true}},
+        make_example({false}, {std::nullopt}),
+        make_example("1", "1"),
     };
     const Program constant_one{{}, {0}};
     REQUIRE(verify_program(constant_one, examples, 1, 1).empty());
@@ -138,7 +139,7 @@ TEST_CASE("packed verification handles more than one mask word") {
     std::vector<Example> examples;
     for (std::size_t idx = 0; idx < 130; ++idx) {
         const bool bit = (idx % 2) != 0;
-        examples.push_back({{bit}, {bit}});
+        examples.push_back(make_example({bit}, {bit}));
     }
 
     const Program identity{{}, {1}};
@@ -158,4 +159,57 @@ TEST_CASE("program spec computes source counts and bit widths") {
     REQUIRE(ProgramSpec{2, 1, 0}.idx_bits() == 2);
     REQUIRE(ProgramSpec{3, 2, 5}.total_sources() == 9);
     REQUIRE(ProgramSpec{3, 2, 5}.idx_bits() == 4);
+}
+
+TEST_CASE("source parsing tells malformed indices from indices out of range") {
+    const auto message = [](const char *text) -> std::string {
+        try {
+            (void)parse_source(text, 2, 5);
+        } catch (const std::exception &error) {
+            return error.what();
+        }
+        return "";
+    };
+    REQUIRE(message("I3x") == "Invalid input index in source: I3x");
+    REQUIRE(message("I") == "Invalid input index in source: I");
+    REQUIRE(message("I2") == "Input index out of range: I2");
+    REQUIRE(message("T") == "Invalid temporary index in source: T");
+    REQUIRE(message("T5") == "Temporary index out of range: T5");
+    REQUIRE(message("T-1") == "Temporary index out of range: T-1");
+}
+
+TEST_CASE("a gate is evaluated without its unused third operand") {
+    const std::vector<Example> examples = {
+        make_example("00", "0"), make_example("01", "0"), make_example("10", "0"), make_example("11", "1")};
+    const PackedExamples packed = pack_examples(examples, 2, 1);
+    // Only a lookup table reads `s3`; a gate may carry anything there.
+    const Program program{{Instruction{.op = kOpAnd, .s1 = 1, .s2 = 2, .s3 = 1000}}, {3}};
+    const std::vector<PackedMask> values = evaluate_all_sources(program, packed.input_masks, all_ones(packed.width));
+    REQUIRE(values.size() == 4);
+    REQUIRE(values[3] == (packed.input_masks[0] & packed.input_masks[1]));
+    REQUIRE(verify_program_packed_ok(program, packed, 1));
+    REQUIRE(verify_program(program, examples, 2, 1).empty());
+}
+
+TEST_CASE("lookup tables reject operands of different widths") {
+    const Instruction majority{.op = kOpLut, .s1 = 1, .s2 = 2, .s3 = 3, .table = 0xE8};
+    REQUIRE_THROWS(apply_instruction_mask(majority, PackedMask(5), PackedMask(5), PackedMask(6)));
+    REQUIRE_THROWS(apply_instruction_mask(majority, PackedMask(70), PackedMask(5), PackedMask(70)));
+    REQUIRE(apply_instruction_mask(majority, all_ones(70), PackedMask(70), all_ones(70)) == all_ones(70));
+}
+
+TEST_CASE("program BLIF emission drives the constant net when the program reads it") {
+    const auto blif = [](const char *text, int num_outputs) {
+        std::ostringstream emitted;
+        emit_program_blif(emitted, parse_program(text, 2, num_outputs), 2);
+        return emitted.str();
+    };
+    // BLIF has no constants, so the net named `1` is defined before its first reader.
+    const std::string inverter = blif("T0: XOR(1, I0)\nOUT0: T0\n", 1);
+    REQUIRE(inverter.contains(".outputs OUT0\n.names 1\n1\n.names 1 I0 T0\n10 1\n01 1\n"));
+    REQUIRE(blif("T0: AND(I0, I1)\nOUT0: T0\nOUT1: 1\n", 2).contains(".names 1\n1\n"));
+    // Constant false and lookup tables do not name the constant, and neither does a program without it.
+    REQUIRE_FALSE(blif("T0: XOR(1, 1)\nOUT0: T0\n", 1).contains(".names 1\n"));
+    REQUIRE_FALSE(blif("T0: LUT3(0x55, 1, 1, I0)\nOUT0: T0\n", 1).contains(".names 1\n"));
+    REQUIRE_FALSE(blif("T0: AND(I0, I1)\nOUT0: T0\n", 1).contains(".names 1\n"));
 }

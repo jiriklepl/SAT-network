@@ -25,17 +25,17 @@ PostProcessOptions enabled_options() {
 
 std::vector<Example> identity_examples() {
     return {
-        {{false}, {false}},
-        {{true}, {true}},
+        make_example("0", "0"),
+        make_example("1", "1"),
     };
 }
 
 std::vector<Example> xor_examples() {
     return {
-        {{false, false}, {false}},
-        {{false, true}, {true}},
-        {{true, false}, {true}},
-        {{true, true}, {false}},
+        make_example("00", "0"),
+        make_example("01", "1"),
+        make_example("10", "1"),
+        make_example("11", "0"),
     };
 }
 
@@ -180,10 +180,10 @@ TEST_CASE("post-process canonicalizes result without requiring a score improveme
 
 TEST_CASE("post-process score metrics compute expected structural values") {
     std::vector<Example> examples = {
-        {{false, false}, {false}},
-        {{true, false}, {true}},
-        {{false, true}, {false}},
-        {{true, true}, {false}},
+        make_example("00", "0"),
+        make_example("10", "1"),
+        make_example("01", "0"),
+        make_example("11", "0"),
     };
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpXor, 3, 1}}, {4}};
     const PackedExamples packed = pack_examples(examples, 2, 1);
@@ -287,8 +287,8 @@ TEST_CASE("post-process score counts independent instruction pairs accurately") 
         {6},
     };
     const std::vector<Example> examples = {
-        {{false, false}, {false}},
-        {{true, true}, {true}},
+        make_example("00", "0"),
+        make_example("11", "1"),
     };
     const PackedExamples packed = pack_examples(examples, 2, 1);
     const PostProcessScorePhase phase{{PostProcessScoreMetric::IndependentPairs, false}};
@@ -344,8 +344,8 @@ TEST_CASE("post-process removes unused instructions") {
 
 TEST_CASE("post-process simplifies output selectors under don't-cares") {
     std::vector<Example> examples = {
-        {{false}, {std::nullopt}},
-        {{true}, {true}},
+        make_example({false}, {std::nullopt}),
+        make_example("1", "1"),
     };
     const Program program{{Instruction{kOpOr, kSourceConstantOne, 1}}, {2}};
     const Program simplified = post_process_program(program, examples, 1, 1, enabled_options());
@@ -367,8 +367,8 @@ TEST_CASE("post-process applies algebraic identities and annihilators") {
 
     const Program xor_self{{Instruction{kOpXor, 1, 1}, Instruction{kOpXor, 2, 2}}, {3}};
     std::vector<Example> false_examples = {
-        {{false}, {false}},
-        {{true}, {false}},
+        make_example("0", "0"),
+        make_example("1", "0"),
     };
     const Program simplified_xor = post_process_program(xor_self, false_examples, 1, 1, enabled_options());
     REQUIRE(simplified_xor.instrs.size() <= 1);
@@ -378,10 +378,10 @@ TEST_CASE("post-process applies algebraic identities and annihilators") {
 TEST_CASE("post-process applies absorption and XOR cancellation") {
     const Program absorption{{Instruction{kOpOr, 1, 2}, Instruction{kOpAnd, 1, 3}}, {4}};
     std::vector<Example> first_input_examples = {
-        {{false, false}, {false}},
-        {{false, true}, {false}},
-        {{true, false}, {true}},
-        {{true, true}, {true}},
+        make_example("00", "0"),
+        make_example("01", "0"),
+        make_example("10", "1"),
+        make_example("11", "1"),
     };
     const Program simplified_absorption = post_process_program(absorption, first_input_examples, 2, 1, enabled_options());
     REQUIRE(simplified_absorption.instrs.empty());
@@ -395,8 +395,8 @@ TEST_CASE("post-process applies absorption and XOR cancellation") {
 
 TEST_CASE("post-process tie-breaking picks the earliest matching source") {
     std::vector<Example> examples = {
-        {{false, false}, {false}},
-        {{true, true}, {true}},
+        make_example("00", "0"),
+        make_example("11", "1"),
     };
     const Program program{{Instruction{kOpAnd, 1, 2}}, {3}};
     const Program simplified = post_process_program(program, examples, 2, 1, enabled_options());
@@ -407,9 +407,9 @@ TEST_CASE("post-process tie-breaking picks the earliest matching source") {
 
 TEST_CASE("post-process local SAT resynthesis reduces a two-node window") {
     std::vector<Example> examples = {
-        {{false, false, false}, {false}}, {{false, false, true}, {true}}, {{false, true, false}, {false}},
-        {{false, true, true}, {true}},    {{true, false, true}, {true}},  {{true, true, false}, {true}},
-        {{true, true, true}, {true}},
+        make_example("000", "0"), make_example("001", "1"), make_example("010", "0"),
+        make_example("011", "1"),    make_example("101", "1"),  make_example("110", "1"),
+        make_example("111", "1"),
     };
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 4, 3}}, {5}};
     PostProcessOptions options = enabled_options();
@@ -485,10 +485,10 @@ TEST_CASE("post-process replacement search respects finite and unlimited patienc
 
 TEST_CASE("post-process replacement search accepts output-preserving internal value changes") {
     std::vector<Example> examples = {
-        {{false, false, false}, {false}},
-        {{true, true, false}, {true}},
-        {{true, false, true}, {true}},
-        {{false, true, true}, {true}},
+        make_example("000", "0"),
+        make_example("110", "1"),
+        make_example("101", "1"),
+        make_example("011", "1"),
     };
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 4, 3}}, {5}};
     PostProcessOptions options = enabled_options();
@@ -502,10 +502,10 @@ TEST_CASE("post-process replacement search accepts output-preserving internal va
 
 TEST_CASE("post-process candidate cap does not starve replacement search") {
     std::vector<Example> examples = {
-        {{false, false, false}, {false}},
-        {{true, true, false}, {true}},
-        {{true, false, true}, {true}},
-        {{false, true, true}, {true}},
+        make_example("000", "0"),
+        make_example("110", "1"),
+        make_example("101", "1"),
+        make_example("011", "1"),
     };
     const Program program{
         {Instruction{kOpAnd, kSourceConstantOne, 3}, Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 5, 4}},
@@ -540,10 +540,10 @@ TEST_CASE("post-process rejects invalid input programs with a logic error") {
 
 TEST_CASE("post-process local SAT resynthesis preserves multiple outputs") {
     std::vector<Example> examples = {
-        {{false, false, false}, {false, false}}, {{false, false, true}, {false, true}},
-        {{false, true, false}, {false, false}},  {{false, true, true}, {false, true}},
-        {{true, false, true}, {false, true}},    {{true, true, false}, {true, true}},
-        {{true, true, true}, {true, true}},
+        make_example("000", "00"), make_example("001", "01"),
+        make_example("010", "00"),  make_example("011", "01"),
+        make_example("101", "01"),    make_example("110", "11"),
+        make_example("111", "11"),
     };
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 4, 3}}, {4, 5}};
     PostProcessOptions options = enabled_options();
@@ -555,9 +555,9 @@ TEST_CASE("post-process local SAT resynthesis preserves multiple outputs") {
 
 TEST_CASE("post-process local SAT resynthesis remains correct with don't-care outputs and timeout") {
     std::vector<Example> examples = {
-        {{false, false, false}, {false}}, {{false, false, true}, {true}},         {{false, true, false}, {false}},
-        {{false, true, true}, {true}},    {{true, false, false}, {std::nullopt}}, {{true, false, true}, {true}},
-        {{true, true, false}, {true}},    {{true, true, true}, {true}},
+        make_example("000", "0"), make_example("001", "1"),         make_example("010", "0"),
+        make_example("011", "1"),    make_example({true, false, false}, {std::nullopt}), make_example("101", "1"),
+        make_example("110", "1"),    make_example("111", "1"),
     };
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 4, 3}}, {5}};
     PostProcessOptions options = enabled_options();
@@ -574,9 +574,9 @@ TEST_CASE("post-process local SAT resynthesis remains correct with don't-care ou
 
 TEST_CASE("post-process local SAT resynthesis keeps later users source-valid") {
     std::vector<Example> examples = {
-        {{false, false, false, false}, {false}}, {{false, false, true, false}, {true}},
-        {{false, true, true, true}, {false}},    {{true, false, true, true}, {false}},
-        {{true, true, false, false}, {true}},    {{true, true, true, false}, {true}},
+        make_example("0000", "0"), make_example("0010", "1"),
+        make_example("0111", "0"), make_example("1011", "0"),
+        make_example("1100", "1"), make_example("1110", "1"),
     };
     const Program program{
         {Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 3, 5}, Instruction{kOpXor, 6, 4}},
@@ -591,10 +591,10 @@ TEST_CASE("post-process local SAT resynthesis keeps later users source-valid") {
 
 TEST_CASE("post-process local SAT resynthesis materializes fresh temps before surviving users") {
     std::vector<Example> examples = {
-        {{false, false, false, false}, {false}}, {{false, false, true, false}, {true}},
-        {{false, true, false, true}, {true}},    {{true, false, true, true}, {false}},
-        {{true, true, false, false}, {true}},    {{true, true, true, false}, {true}},
-        {{true, true, true, true}, {false}},
+        make_example("0000", "0"), make_example("0010", "1"),
+        make_example("0101", "1"),    make_example("1011", "0"),
+        make_example("1100", "1"),     make_example("1110", "1"),
+        make_example("1111", "0"),
     };
     const Program program{
         {Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 5, 3}, Instruction{kOpOr, 6, 3}, Instruction{kOpXor, 7, 4}},
@@ -610,9 +610,9 @@ TEST_CASE("post-process local SAT resynthesis materializes fresh temps before su
 
 TEST_CASE("post-process local SAT resynthesis preserves mixed window outputs") {
     std::vector<Example> examples = {
-        {{false, false, false, false}, {false, false}}, {{false, false, true, false}, {true, true}},
-        {{false, true, false, true}, {false, true}},    {{true, false, true, true}, {true, false}},
-        {{true, true, false, false}, {true, true}},     {{true, true, true, true}, {true, false}},
+        make_example("0000", "00"), make_example("0010", "11"),
+        make_example("0101", "01"),    make_example("1011", "10"),
+        make_example("1100", "11"),     make_example("1111", "10"),
     };
     const Program program{
         {Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 5, 3}, Instruction{kOpOr, 6, 3}, Instruction{kOpXor, 7, 4}},
@@ -644,9 +644,9 @@ TEST_CASE("post-process local SAT resynthesis handles more than one mask word") 
 
 TEST_CASE("post-process local SAT resynthesis updates profile counters") {
     std::vector<Example> examples = {
-        {{false, false, false}, {false}}, {{false, false, true}, {true}}, {{false, true, false}, {false}},
-        {{false, true, true}, {true}},    {{true, false, true}, {true}},  {{true, true, false}, {true}},
-        {{true, true, true}, {true}},
+        make_example("000", "0"), make_example("001", "1"), make_example("010", "0"),
+        make_example("011", "1"),    make_example("101", "1"),  make_example("110", "1"),
+        make_example("111", "1"),
     };
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 4, 3}}, {5}};
     PostProcessOptions options = enabled_options();
@@ -704,10 +704,10 @@ TEST_CASE("substitution generator merges sources that only differ where they are
     };
     GeneratorHarness harness(2, 2);
     harness.examples = {
-        {{false, false}, {false, true}},
-        {{true, false}, {true, true}},
-        {{false, true}, {false, false}},
-        {{true, true}, {false, false}},
+        make_example("00", "01"),
+        make_example("10", "11"),
+        make_example("01", "00"),
+        make_example("11", "00"),
     };
     const std::vector<Program> candidates =
         harness.run(PostProcessGenerator::Substitution, generate_substitution_candidates, program);
@@ -724,10 +724,10 @@ TEST_CASE("substitution generator can keep the later of two equivalent sources")
     };
     GeneratorHarness harness(2, 2);
     harness.examples = {
-        {{false, false}, {false, false}},
-        {{true, false}, {true, true}},
-        {{false, true}, {true, true}},
-        {{true, true}, {false, false}},
+        make_example("00", "00"),
+        make_example("10", "11"),
+        make_example("01", "11"),
+        make_example("11", "00"),
     };
     const std::vector<Program> candidates =
         harness.run(PostProcessGenerator::Substitution, generate_substitution_candidates, program);
@@ -739,10 +739,10 @@ TEST_CASE("replacement generator accepts gates that differ only where the instru
     const Program program{{Instruction{kOpXor, 1, 2}, Instruction{kOpAnd, 1, 3}}, {4}};
     GeneratorHarness harness(2, 1);
     harness.examples = {
-        {{false, false}, {false}},
-        {{true, false}, {true}},
-        {{false, true}, {false}},
-        {{true, true}, {false}},
+        make_example("00", "0"),
+        make_example("10", "1"),
+        make_example("01", "0"),
+        make_example("11", "0"),
     };
     harness.options.replace_patience = 0;
     const std::vector<Program> candidates =
@@ -758,7 +758,7 @@ TEST_CASE("replacement generator spells constant false as XOR of the constant wi
     // The AND is false on every example, and no existing source is.
     const Program program{{Instruction{kOpXor, kSourceConstantOne, 1}, Instruction{kOpAnd, 1, 2}}, {3}};
     GeneratorHarness harness(1, 1);
-    harness.examples = {{{false}, {false}}, {{true}, {false}}};
+    harness.examples = {make_example("0", "0"), make_example("1", "0")};
     harness.options.replace_patience = 0;
     const std::vector<Program> candidates =
         harness.run(PostProcessGenerator::Replacement, generate_replacement_candidates, program);
@@ -788,10 +788,10 @@ TEST_CASE("resynthesis generator exploits input patterns that never occur") {
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 3, 4}}, {5}};
     GeneratorHarness harness(3, 1);
     harness.examples = {
-        {{false, false, false}, {false}},
-        {{false, false, true}, {true}},
-        {{true, true, false}, {true}},
-        {{true, true, true}, {true}},
+        make_example("000", "0"),
+        make_example("001", "1"),
+        make_example("110", "1"),
+        make_example("111", "1"),
     };
     harness.options.resynthesis_maxnodes = 2;
     const std::vector<Program> candidates =
@@ -836,10 +836,10 @@ TEST_CASE("generators respect the candidate cap") {
     const Program program{{Instruction{kOpAnd, 1, 2}, Instruction{kOpOr, 4, 3}}, {5}};
     GeneratorHarness harness(3, 1);
     harness.examples = {
-        {{false, false, false}, {false}},
-        {{true, true, false}, {true}},
-        {{true, false, true}, {true}},
-        {{false, true, true}, {true}},
+        make_example("000", "0"),
+        make_example("110", "1"),
+        make_example("101", "1"),
+        make_example("011", "1"),
     };
     harness.options.replace_patience = 0;
     const std::size_t uncapped =
@@ -853,10 +853,10 @@ TEST_CASE("post-process plateau rounds bound consecutive sideways steps") {
     // On these rows the output has several one-gate implementations (XOR(I0, I1), AND(I2, I3), OR(I4, I5), ...)
     // and none with zero gates, so every step is sideways.
     const std::vector<Example> examples = {
-        {{false, false, false, true, false, false}, {false}},
-        {{true, false, true, true, true, false}, {true}},
-        {{false, true, true, true, false, true}, {true}},
-        {{true, true, true, false, false, false}, {false}},
+        make_example("000100", "0"),
+        make_example("101110", "1"),
+        make_example("011101", "1"),
+        make_example("111000", "0"),
     };
     const Program program{{Instruction{kOpXor, 1, 2}}, {7}};
     const auto sideways_steps = [&](std::size_t plateau_rounds, std::size_t beam_rounds) {

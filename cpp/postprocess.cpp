@@ -11,10 +11,10 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <iterator>
 #include <set>
 #include <span>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -35,18 +35,13 @@ constexpr std::array<GeneratorSpec, kPostProcessGeneratorCount> kGenerators{{
     {PostProcessGenerator::Resynthesis, generate_resynthesis_candidates},
 }};
 
-void log(const PostProcessOptions &options, int level, const std::string &message) {
-    if (options.logger != nullptr) options.logger->log(level, message);
-}
-
 std::string score_phase_summary(const PostProcessScorePhase &phase) {
-    std::ostringstream out;
-    for (std::size_t idx = 0; idx < phase.size(); ++idx) {
-        if (idx != 0) out << ",";
-        if (phase[idx].descending) out << "-";
-        out << post_process_score_metric_name(phase[idx].metric);
+    std::string summary;
+    for (const PostProcessScoreMetricSpec &spec : phase) {
+        std::format_to(std::back_inserter(summary), "{}{}{}", summary.empty() ? "" : ",", spec.descending ? "-" : "",
+                       post_process_score_metric_name(spec.metric));
     }
-    return out.str();
+    return summary;
 }
 
 // The state shared by all rounds and phases of one post-processing run.
@@ -99,9 +94,8 @@ struct Search {
         for (const GeneratorSpec &generator : kGenerators) {
             GeneratorRun run(context, generator.id);
             generator.generate(context, run);
-            log(options, 3,
-                "Post-process generator " + std::string(post_process_generator_name(generator.id)) + " proposed " +
-                    std::to_string(run.candidates().size()) + " candidates");
+            log(options.logger, log_level::kTrace, "Post-process generator {} proposed {} candidates",
+                post_process_generator_name(generator.id), run.candidates().size());
             std::vector<Program> proposed = run.take_candidates();
             candidates.insert(candidates.end(), std::make_move_iterator(proposed.begin()),
                               std::make_move_iterator(proposed.end()));
@@ -120,16 +114,17 @@ struct Search {
             std::set<std::string> proposed;
             for (const Program &state : beam) {
                 for (Program &candidate : neighbors(state, phase)) {
-                    const std::string key = program_key(candidate);
-                    if (!visited.contains(key) && proposed.insert(key).second) candidates.push_back(std::move(candidate));
+                    std::string key = program_key(candidate);
+                    if (!visited.contains(key) && proposed.insert(std::move(key)).second) {
+                        candidates.push_back(std::move(candidate));
+                    }
                 }
             }
 
             std::vector<Program> next;
             for (Program &candidate : best_of(std::move(candidates), phase, 0)) {
                 if (next.size() >= options.beam_width) break;
-                const std::string key = program_key(candidate);
-                visited.insert(key);
+                const std::string &key = *visited.insert(program_key(candidate)).first;
                 if (oracle.verify_candidate(candidate, key)) {
                     if (profile != nullptr) ++profile->post_processing_candidates_verified;
                     next.push_back(std::move(candidate));
@@ -156,9 +151,8 @@ struct Search {
         std::size_t stale_rounds = 0;
 
         for (std::size_t round = 1; options.beam_rounds == 0 || round <= options.beam_rounds; ++round) {
-            log(options, 3,
-                "Post-process round " + std::to_string(round) + " starting with beam size " +
-                    std::to_string(beam.size()));
+            log(options.logger, log_level::kTrace, "Post-process round {} starting with beam size {}", round,
+                beam.size());
             beam = advance(beam, phase, visited);
             if (beam.empty()) break;
 
@@ -170,9 +164,8 @@ struct Search {
             if (candidate_score < best_score) best = beam.front();
             if (improved) {
                 stale_rounds = 0;
-                log(options, 2,
-                    "Post-process round " + std::to_string(round) + " improved to " +
-                        std::to_string(best.instrs.size()) + " instructions");
+                log(options.logger, log_level::kProgress, "Post-process round {} improved to {} instructions", round,
+                    best.instrs.size());
             } else if (++stale_rounds == options.plateau_rounds) {
                 break;
             }
@@ -187,8 +180,8 @@ Program post_process_program(const Program &program, std::span<const Example> ex
                              const PostProcessOptions &options, ProfileData *profile) {
     if (!options.enabled || examples.empty()) return program;
     require_valid_program(program, num_inputs, num_outputs, "post-process input program");
-    log(options, 2,
-        "Post-processing program with " + std::to_string(program.instrs.size()) + " input instructions");
+    log(options.logger, log_level::kProgress, "Post-processing program with {} input instructions",
+        program.instrs.size());
 
     VerificationOracle oracle(examples, num_inputs, num_outputs, options.verifier, profile);
     Program best = canonicalize_program(options.lut3 ? to_lut_program(program) : program, num_inputs);
@@ -199,18 +192,18 @@ Program post_process_program(const Program &program, std::span<const Example> ex
     for (std::size_t phase_idx = 0; phase_idx < options.score_phases.size(); ++phase_idx) {
         const PostProcessScorePhase &phase = options.score_phases[phase_idx];
         if (phase.empty()) throw std::logic_error("post-process score phase must not be empty");
-        log(options, 3,
-            "Post-process phase " + std::to_string(phase_idx + 1) + "/" +
-                std::to_string(options.score_phases.size()) + " metrics=" + score_phase_summary(phase));
+        log(options.logger, log_level::kTrace, "Post-process phase {}/{} metrics={}", phase_idx + 1,
+            options.score_phases.size(), score_phase_summary(phase));
         const std::size_t before = best.instrs.size();
         best = search.run_phase(best, phase);
         if (best.instrs.size() < before) {
-            log(options, 2,
-                "Post-process phase " + std::to_string(phase_idx + 1) + " reduced program from " +
-                    std::to_string(before) + " to " + std::to_string(best.instrs.size()) + " instructions");
+            log(options.logger, log_level::kProgress,
+                "Post-process phase {} reduced program from {} to {} instructions", phase_idx + 1, before,
+                best.instrs.size());
         }
     }
 
-    log(options, 2, "Post-processing finished with " + std::to_string(best.instrs.size()) + " output instructions");
+    log(options.logger, log_level::kProgress, "Post-processing finished with {} output instructions",
+        best.instrs.size());
     return best;
 }

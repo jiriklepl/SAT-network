@@ -20,8 +20,11 @@ enum class SolveStatus : std::uint8_t {
     VerificationFailed,
 };
 
+constexpr std::size_t kDefaultCegisInitialSize = 64;
+constexpr std::size_t kDefaultCegisCounterexamples = 1;
+
 struct SolveOptions {
-    std::string solver = "simple-tactic";
+    std::string solver{kDefaultSolver};
     EncodingOptions encoding;
     Assumptions assumptions;
     // Programs consist of three-input lookup tables instead of two-input gates: for the solver, for the
@@ -30,8 +33,8 @@ struct SolveOptions {
     std::optional<std::size_t> batch_size;
     bool do_all = false;
     bool cegis = false;
-    std::size_t cegis_initial_size = 64;
-    std::size_t cegis_counterexamples = 1;
+    std::size_t cegis_initial_size = kDefaultCegisInitialSize;
+    std::size_t cegis_counterexamples = kDefaultCegisCounterexamples;
     PostProcessOptions postprocess;
     ProfileData *profile = nullptr;
     const Logger *logger = nullptr;

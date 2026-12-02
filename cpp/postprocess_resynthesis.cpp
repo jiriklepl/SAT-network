@@ -23,7 +23,9 @@
 #include <cstdint>
 
 #include <algorithm>
+#include <format>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <set>
@@ -33,7 +35,9 @@
 
 namespace {
 
-constexpr std::size_t kMaxWindowPorts = 64;  // window inputs and outputs are packed into 64-bit rows
+// Window inputs and outputs are packed into the bits of a row.
+constexpr std::size_t kMaxWindowPorts = std::numeric_limits<std::uint64_t>::digits;
+constexpr std::uint64_t kAllPorts = ~std::uint64_t{0};
 
 struct Window {
     std::vector<int> nodes;    // sorted sources of the instructions to replace
@@ -121,19 +125,20 @@ WindowFunction window_function(const Window &window, BaseSimulation &simulation)
     const PackedMask *observable =
         window.outputs.size() == 1 ? &simulation.observability(window.outputs.front()) : nullptr;
     const std::size_t width = simulation.packed().width;
-    const std::uint64_t all_outputs = ~std::uint64_t{0} >> (64 - window.outputs.size());
+    // The caller rules out windows without outputs, so the shift is narrower than a row.
+    const std::uint64_t all_outputs = kAllPorts >> (kMaxWindowPorts - window.outputs.size());
 
     std::vector<std::uint64_t> input_words(window.inputs.size());
     std::vector<std::uint64_t> output_words(window.outputs.size());
-    for (std::size_t word = 0; word * 64 < width; ++word) {
+    for (std::size_t word = 0; word * kMaskWordBits < width; ++word) {
         for (std::size_t idx = 0; idx < window.inputs.size(); ++idx) {
             input_words[idx] = simulation.value(window.inputs[idx]).word(word);
         }
         for (std::size_t idx = 0; idx < window.outputs.size(); ++idx) {
             output_words[idx] = simulation.value(window.outputs[idx]).word(word);
         }
-        const std::uint64_t observable_word = observable == nullptr ? ~std::uint64_t{0} : observable->word(word);
-        const std::size_t bits = std::min<std::size_t>(64, width - word * 64);
+        const std::uint64_t observable_word = observable == nullptr ? kAllPorts : observable->word(word);
+        const std::size_t bits = std::min(kMaskWordBits, width - word * kMaskWordBits);
         for (std::size_t bit = 0; bit < bits; ++bit) {
             std::uint64_t pattern = 0;
             for (std::size_t idx = 0; idx < input_words.size(); ++idx) {
@@ -173,11 +178,10 @@ std::size_t gate_lower_bound(const WindowFunction &function, bool lut3) {
 
 // The cache belongs to one post-processing run, which uses one kind of instruction throughout.
 std::string cache_key(const WindowFunction &function, std::size_t program_length) {
-    std::string key = std::to_string(function.num_inputs) + "/" + std::to_string(function.num_outputs) + "/" +
-                      std::to_string(program_length);
+    std::string key = std::format("{}/{}/{}", function.num_inputs, function.num_outputs, program_length);
     for (const auto &[pattern, row] : function.rows) {
         if (row.care == 0) continue;
-        key += ";" + std::to_string(pattern) + ":" + std::to_string(row.outputs) + ":" + std::to_string(row.care);
+        std::format_to(std::back_inserter(key), ";{}:{}:{}", pattern, row.outputs, row.care);
     }
     return key;
 }
@@ -215,7 +219,7 @@ SynthesisResult synthesize(const WindowFunction &function, std::size_t program_l
     }
 
     z3::context ctx;
-    z3::solver solver = make_solver(ctx, "simple-tactic");
+    z3::solver solver = make_solver(ctx);
     add_exprs(solver, build_program(ctx, spec, EncodingOptions{}));
     const PackedTestEncoding test = build_packed_test(ctx, inputs, "window", spec, EncodingOptions{});
     add_exprs(solver, test.constraints);
@@ -266,7 +270,7 @@ void generate_resynthesis_candidates(GeneratorContext &context, GeneratorRun &ru
     const int num_inputs = context.num_inputs;
     const std::size_t max_nodes = context.options.resynthesis_maxnodes;
     const std::size_t patience = context.options.resynthesis_patience;
-    if (base.instrs.size() < 2 || max_nodes < 2) return;
+    if (base.instrs.size() < kMinResynthesisMaxNodes || max_nodes < kMinResynthesisMaxNodes) return;
 
     const std::vector<std::vector<int>> users = source_users(base, num_inputs);
     const std::set<int> program_outputs(base.outputs.begin(), base.outputs.end());
@@ -278,7 +282,7 @@ void generate_resynthesis_candidates(GeneratorContext &context, GeneratorRun &ru
         const int root = temp_source(static_cast<int>(instr_idx), num_inputs);
         for (std::vector<int> &nodes : rooted_windows(root, base, num_inputs, users, max_nodes)) {
             if (run.done() || (patience != 0 && resynthesized >= patience)) return;
-            if (nodes.size() < 2 || !seen_windows.insert(nodes).second) continue;
+            if (nodes.size() < kMinResynthesisMaxNodes || !seen_windows.insert(nodes).second) continue;
             const Window window = make_window(std::move(nodes), base, num_inputs, users, program_outputs);
             if (window.inputs.empty() || window.outputs.empty() || window.inputs.size() > kMaxWindowPorts ||
                 window.outputs.size() > kMaxWindowPorts) {

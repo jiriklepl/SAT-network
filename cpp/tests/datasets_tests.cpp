@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <exception>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -327,4 +329,109 @@ TEST_CASE("expression parser and dataset compiler reject invalid expressions and
         sampled_life["life"] = {{"max_examples", 0}};
         require_throws_message(sampled_life, "life.max_examples must be positive");
     }
+}
+
+TEST_CASE("dataset expressions use wrapping 64-bit arithmetic with total shifts") {
+    // Every expression is true for all values of the quantified variable.
+    const std::vector<std::string> truths = {
+        "(1 << 63) < 0",
+        "(1 << 64) == 0",
+        "(1 << (0 - 1)) == 0",
+        "(a << 200) == 0",
+        "(8 >> 64) == 0",
+        "((0 - 8) >> 1) == 0 - 4",
+        "((0 - 8) >> 70) == 0 - 1",
+        "((0 - 8) >> (0 - 1)) == 0 - 1",
+        "9223372036854775807 + 1 < 0",
+        "(0 - 9223372036854775807) - 2 > 0",
+        "9223372036854775807 * 2 == 0 - 2",
+        "-(0 - 9223372036854775807 - 1) < 0",
+        "(0 - 9223372036854775807 - 1) / (0 - 1) < 0",
+        "(0 - 9223372036854775807 - 1) % (0 - 1) == 0",
+        "7 / (0 - 2) == 0 - 3 && 7 % (0 - 2) == 1",
+    };
+    nlohmann::json spec = {
+        {"instructions", 1},
+        {"num_inputs", 1},
+        {"num_outputs", truths.size()},
+        {"forall", nlohmann::json::array({nlohmann::json{{"var", "a"}, {"range", {0, 2}}}})},
+        {"inputs", {"bit(a)"}},
+        {"outputs", nlohmann::json::array()},
+    };
+    for (const std::string &truth : truths) spec["outputs"].push_back("bit(" + truth + ")");
+
+    const Config cfg = build_dataset_from_config(spec);
+    REQUIRE(cfg.examples.size() == 2);
+    for (const Example &example : cfg.examples) {
+        for (std::size_t idx = 0; idx < truths.size(); ++idx) {
+            INFO(truths[idx]);
+            REQUIRE(example.output(idx) == true);
+        }
+    }
+}
+
+TEST_CASE("bits() wider than a scalar repeats the sign bit") {
+    const std::size_t width = 70;
+    nlohmann::json spec = {
+        {"instructions", 1},
+        {"num_inputs", 1},
+        {"num_outputs", 2 * width},
+        {"forall", nlohmann::json::array({nlohmann::json{{"var", "a"}, {"range", {0, 2}}}})},
+        {"inputs", {"bit(a)"}},
+        {"outputs", {"bits(1, 70)", "bits(0 - 2, 70)"}},
+    };
+    const Config cfg = build_dataset_from_config(spec);
+    for (const Example &example : cfg.examples) {
+        for (std::size_t bit = 0; bit < width; ++bit) {
+            REQUIRE(example.output(bit) == (bit == 0));
+            REQUIRE(example.output(width + bit) == (bit != 0));
+        }
+    }
+}
+
+TEST_CASE("dataset specs reject integers that do not fit and negative tuple sizes") {
+    nlohmann::json spec = {
+        {"instructions", 1},
+        {"num_inputs", 1},
+        {"num_outputs", 1},
+        {"forall", nlohmann::json::array({nlohmann::json{{"var", "a"}, {"range", {0, 2}}}})},
+        {"inputs", {"bit(a)"}},
+        {"outputs", {"bit(a == 9223372036854775808)"}},
+    };
+    require_throws_message(spec, "Integer literal out of range in expression: bit(a == 9223372036854775808)");
+
+    spec["outputs"] = {"bit(a)"};
+    spec["forall"] = nlohmann::json::array({nlohmann::json{{"var", "cells"}, {"tuple", {{"size", "0 - 1"}, {"range", {0, 2}}}}}});
+    spec["inputs"] = {"state_bits(cells, 1)"};
+    require_throws_message(spec, "Tuple size must be non-negative for variable: cells");
+}
+
+TEST_CASE("make_example reads bit strings from left to right") {
+    const Example example = make_example("100", "01");
+    REQUIRE(example.input_count() == 3);
+    REQUIRE(example.input(0));
+    REQUIRE_FALSE(example.input(1));
+    REQUIRE_FALSE(example.input(2));
+    REQUIRE(example.output_count() == 2);
+    REQUIRE(example.output(0) == false);
+    REQUIRE(example.output(1) == true);
+
+    const Example listed = make_example({true, false, false}, {false, true});
+    REQUIRE(listed.inputs == example.inputs);
+    REQUIRE(listed.output_values == example.output_values);
+    REQUIRE(listed.output_dont_care == example.output_dont_care);
+}
+
+TEST_CASE("make_example marks don't-care outputs") {
+    const Example example = make_example("1", "010", "001");
+    REQUIRE(example.output(0) == false);
+    REQUIRE(example.output(1) == true);
+    REQUIRE_FALSE(example.output(2).has_value());
+
+    const Example listed = make_example({true}, {false, true, std::nullopt});
+    REQUIRE(listed.output_values == example.output_values);
+    REQUIRE(listed.output_dont_care == example.output_dont_care);
+
+    REQUIRE_THROWS_AS(make_example("1", "010", "01"), std::invalid_argument);
+    REQUIRE_THROWS_AS(make_example("1x", "0"), std::invalid_argument);
 }

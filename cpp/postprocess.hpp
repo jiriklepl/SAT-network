@@ -43,6 +43,17 @@ struct PostProcessScoreMetricSpec {
 
 using PostProcessScorePhase = std::vector<PostProcessScoreMetricSpec>;
 
+// One phase that minimizes the program length.
+inline std::vector<PostProcessScorePhase> default_post_process_score_phases() {
+    return {{{.metric = PostProcessScoreMetric::ProgramLength, .descending = false}}};
+}
+
+constexpr std::size_t kDefaultBeamWidth = 1;
+constexpr std::size_t kDefaultPlateauRounds = 32;
+constexpr std::size_t kDefaultReplacePatience = 50;
+constexpr std::size_t kDefaultResynthesisPatience = 1;
+// The smallest window that can lose an instruction.
+constexpr std::size_t kMinResynthesisMaxNodes = 2;
 constexpr std::size_t kDefaultResynthesisMaxNodes = 5;
 // A window of lookup tables has more inputs and many more implementations than a window of as many gates, and
 // deciding it costs about as much as deciding a window of gates with one instruction more.
@@ -50,15 +61,16 @@ constexpr std::size_t kDefaultLutResynthesisMaxNodes = 4;
 
 struct PostProcessOptions {
     bool enabled = false;
-    std::size_t beam_width = 1;
-    std::size_t beam_rounds = 0;      // rounds per score phase; 0 means unlimited
-    std::size_t plateau_rounds = 32;  // consecutive rounds without improvement before a phase stops; 0 means unlimited
+    std::size_t beam_width = kDefaultBeamWidth;
+    std::size_t beam_rounds = 0;  // rounds per score phase; 0 means unlimited
+    // Consecutive rounds without improvement before a phase stops; 0 means unlimited.
+    std::size_t plateau_rounds = kDefaultPlateauRounds;
     std::size_t beam_candidates = 0;  // candidates kept per generator and beam state; 0 means unlimited
-    std::vector<PostProcessScorePhase> score_phases = {{{PostProcessScoreMetric::ProgramLength, false}}};
+    std::vector<PostProcessScorePhase> score_phases = default_post_process_score_phases();
     unsigned random_seed = 0;
-    std::size_t replace_patience = 50;
+    std::size_t replace_patience = kDefaultReplacePatience;  // 0 means unlimited
     std::size_t resynthesis_maxnodes = kDefaultResynthesisMaxNodes;
-    std::size_t resynthesis_patience = 1;
+    std::size_t resynthesis_patience = kDefaultResynthesisPatience;  // 0 means unlimited
     double generator_timeout_seconds = 0.0;
     // Rewrite the program as three-input lookup tables and search among those (see `to_lut_program`).
     bool lut3 = false;

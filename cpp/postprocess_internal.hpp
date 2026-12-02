@@ -6,11 +6,13 @@
 #include "program.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 #include <map>
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // --- Canonical form (postprocess_canonical.cpp) ------------------------------------------------------------------
@@ -46,6 +48,10 @@ ProgramScore score_program(const Program &program, int num_inputs, const PackedE
                            const PostProcessScorePhase &phase, unsigned random_seed);
 
 // --- Candidate generation (postprocess_common.cpp) ---------------------------------------------------------------
+
+// A reproducible hash of `key` that differs between seeds and between salts: what `--seed` turns into the random
+// choices of post-processing.
+std::uint64_t stable_hash(unsigned seed, std::string_view key, std::size_t salt = 0);
 
 // Values and observability masks of every source of one base program on an example basis.
 class BaseSimulation {

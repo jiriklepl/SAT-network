@@ -8,7 +8,9 @@
 #include <cstdlib>
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <initializer_list>
 #include <limits>
@@ -39,42 +41,60 @@ struct BitList {
         dont_care.push_back(!value.has_value());
     }
 
-    std::optional<bool> operator[](std::size_t idx) const {
-        if (dont_care[idx]) return std::nullopt;
-        return values[idx];
-    }
 };
+
+// Dataset expressions are evaluated in 64-bit two's complement with the rules of bit-vector arithmetic, which
+// `SymbolicVerifier` lowers the same expressions to (with fewer bits): arithmetic wraps around, and a shift by the
+// width or more shifts every bit out.
+constexpr std::uint64_t kScalarBits = 64;
+
+constexpr std::uint64_t as_unsigned(std::int64_t value) noexcept {
+    return static_cast<std::uint64_t>(value);
+}
+
+constexpr std::int64_t as_signed(std::uint64_t value) noexcept {
+    return static_cast<std::int64_t>(value);
+}
+
+constexpr std::int64_t wrapping_negate(std::int64_t value) noexcept {
+    return as_signed(0 - as_unsigned(value));
+}
+
+constexpr std::int64_t shift_left(std::int64_t value, std::int64_t count) noexcept {
+    return as_unsigned(count) >= kScalarBits ? 0 : as_signed(as_unsigned(value) << count);
+}
+
+// An arithmetic shift: the sign bit fills in from the left.
+constexpr std::int64_t shift_right(std::int64_t value, std::int64_t count) noexcept {
+    if (as_unsigned(count) >= kScalarBits) return value < 0 ? -1 : 0;
+    return value >> count;
+}
 
 void push_bits(BitList &out, std::int64_t value, std::int64_t width) {
     if (width < 0) {
         throw std::runtime_error("bits() width must be non-negative");
     }
     for (std::int64_t bit = 0; bit < width; ++bit) {
-        out.push_back(((value >> bit) & 1) != 0);
+        out.push_back((shift_right(value, bit) & 1) != 0);
     }
 }
 
 std::int64_t required_bits(std::int64_t state_count) {
-    const auto max_value = static_cast<std::uint64_t>(std::max<std::int64_t>(0, state_count - 1));
+    const auto max_value = static_cast<std::uint64_t>(state_count > 0 ? state_count - 1 : 0);
     return std::max<std::int64_t>(1, std::bit_width(max_value));
 }
 
-Example make_example(const BitList &inputs, const BitList &outputs, int num_inputs, int num_outputs) {
+Example make_example(BitList inputs, BitList outputs, int num_inputs, int num_outputs) {
     if (static_cast<int>(inputs.size()) != num_inputs || static_cast<int>(outputs.size()) != num_outputs) {
         throw std::runtime_error("Example length does not match declared input/output sizes");
     }
-    Example example;
-    for (std::size_t idx = 0; idx < inputs.size(); ++idx) {
-        const auto input = inputs[idx];
-        if (!input.has_value()) {
-            throw std::runtime_error("input values cannot be null");
-        }
-        example.push_input(*input);
+    if (inputs.dont_care.any()) {
+        throw std::runtime_error("input values cannot be null");
     }
-    for (std::size_t idx = 0; idx < outputs.size(); ++idx) {
-        example.push_output(outputs[idx]);
-    }
-    return example;
+
+    return {.inputs = std::move(inputs.values),
+            .output_values = std::move(outputs.values),
+            .output_dont_care = std::move(outputs.dont_care),};
 }
 
 std::filesystem::path datasets_directory() {
@@ -99,15 +119,15 @@ std::filesystem::path datasets_directory() {
 
 nlohmann::json load_dataset_spec(const std::string &name) {
     if (name.empty() || name.contains('/') || name.contains('\\') || name.contains("..")) {
-        throw std::runtime_error("unknown dataset: " + name);
+        throw std::runtime_error(std::format("unknown dataset: {}", name));
     }
-    const std::filesystem::path path = datasets_directory() / (name + ".json");
+    const std::filesystem::path path = datasets_directory() / std::format("{}.json", name);
     if (!std::filesystem::is_regular_file(path)) {
-        throw std::runtime_error("unknown dataset: " + name);
+        throw std::runtime_error(std::format("unknown dataset: {}", name));
     }
     std::ifstream in(path);
     if (!in) {
-        throw std::runtime_error("unknown dataset: " + name);
+        throw std::runtime_error(std::format("unknown dataset: {}", name));
     }
     nlohmann::json spec;
     in >> spec;
@@ -145,7 +165,7 @@ std::int64_t eval_scalar(const Expr &expr, const EvalEnv &env) {
                 case UnaryOp::LogicalNot:
                     return val == 0 ? 1 : 0;
                 case UnaryOp::Negate:
-                    return -val;
+                    return wrapping_negate(val);
                 case UnaryOp::BitNot:
                     return ~val;
             }
@@ -163,21 +183,22 @@ std::int64_t eval_scalar(const Expr &expr, const EvalEnv &env) {
             const std::int64_t rhs = eval_scalar(*n.right, env);
             switch (n.op) {
                 case BinaryOp::Add:
-                    return lhs + rhs;
+                    return as_signed(as_unsigned(lhs) + as_unsigned(rhs));
                 case BinaryOp::Sub:
-                    return lhs - rhs;
+                    return as_signed(as_unsigned(lhs) - as_unsigned(rhs));
                 case BinaryOp::Mul:
-                    return lhs * rhs;
+                    return as_signed(as_unsigned(lhs) * as_unsigned(rhs));
                 case BinaryOp::Div:
                     if (rhs == 0) throw std::runtime_error("Division by zero in dataset expression");
-                    return lhs / rhs;
+                    // The smallest integer has no positive counterpart, so its quotient by -1 wraps around.
+                    return rhs == -1 ? wrapping_negate(lhs) : lhs / rhs;
                 case BinaryOp::Mod:
                     if (rhs == 0) throw std::runtime_error("Modulo by zero in dataset expression");
-                    return lhs % rhs;
+                    return rhs == -1 ? 0 : lhs % rhs;
                 case BinaryOp::Shl:
-                    return lhs << rhs;
+                    return shift_left(lhs, rhs);
                 case BinaryOp::Shr:
-                    return lhs >> rhs;
+                    return shift_right(lhs, rhs);
                 case BinaryOp::Lt:
                     return lhs < rhs ? 1 : 0;
                 case BinaryOp::Le:
@@ -274,6 +295,39 @@ void emit_bits(const Expr &expr, const EvalEnv &env, BitList &out) {
         expr.node);
 }
 
+// A binary operator of dataset expressions. `longer` is an operator that starts with `text` and must not be
+// mistaken for it.
+struct BinaryToken {
+    int level;
+    std::string_view text;
+    BinaryOp op;
+    std::string_view longer = {};
+};
+
+// The binary operators with the precedence of C, from the loosest level to the tightest. Within a level the
+// operators are tried in this order, so a token comes before the tokens that it starts with.
+constexpr std::array kBinaryTokens = std::to_array<BinaryToken>({
+    {.level = 0, .text = "||", .op = BinaryOp::LogicalOr},
+    {.level = 1, .text = "&&", .op = BinaryOp::LogicalAnd},
+    {.level = 2, .text = "|", .op = BinaryOp::BitOr, .longer = "||"},
+    {.level = 3, .text = "^", .op = BinaryOp::BitXor},
+    {.level = 4, .text = "&", .op = BinaryOp::BitAnd, .longer = "&&"},
+    {.level = 5, .text = "==", .op = BinaryOp::Eq},
+    {.level = 5, .text = "!=", .op = BinaryOp::Ne},
+    {.level = 6, .text = "<=", .op = BinaryOp::Le},
+    {.level = 6, .text = ">=", .op = BinaryOp::Ge},
+    {.level = 6, .text = "<", .op = BinaryOp::Lt, .longer = "<<"},
+    {.level = 6, .text = ">", .op = BinaryOp::Gt, .longer = ">>"},
+    {.level = 7, .text = "<<", .op = BinaryOp::Shl},
+    {.level = 7, .text = ">>", .op = BinaryOp::Shr},
+    {.level = 8, .text = "+", .op = BinaryOp::Add},
+    {.level = 8, .text = "-", .op = BinaryOp::Sub},
+    {.level = 9, .text = "*", .op = BinaryOp::Mul},
+    {.level = 9, .text = "/", .op = BinaryOp::Div},
+    {.level = 9, .text = "%", .op = BinaryOp::Mod},
+});
+constexpr int kBinaryLevels = kBinaryTokens.back().level + 1;
+
 template <typename VarResolver, typename TupleResolver>
 class ExprParser {
 public:
@@ -284,7 +338,7 @@ public:
         auto result = parse_ternary();
         skip_ws();
         if (pos_ != source_.size()) {
-            throw std::runtime_error("Unexpected trailing characters in expression: " + source_);
+            throw std::runtime_error(std::format("Unexpected trailing characters in expression: {}", source_));
         }
         return result;
     }
@@ -302,31 +356,47 @@ private:
     }
 
     bool match(std::string_view token) {
-        skip_ws();
-        if (std::string_view(source_).substr(pos_).starts_with(token)) {
-            pos_ += token.size();
-            return true;
-        }
-        return false;
+        return match_op(token);
     }
 
-    bool match_op(std::string_view op, std::string_view disallow_prefix = {}) {
+    // Consumes `op` if it comes next, unless what comes next is the operator `longer`.
+    bool match_op(std::string_view op, std::string_view longer = {}) {
         skip_ws();
         const std::string_view rem = std::string_view(source_).substr(pos_);
-        if (!disallow_prefix.empty() && rem.starts_with(disallow_prefix)) {
-            return false;
-        }
-        if (rem.starts_with(op)) {
-            pos_ += op.size();
-            return true;
-        }
-        return false;
+        if (!rem.starts_with(op) || (!longer.empty() && rem.starts_with(longer))) return false;
+        pos_ += op.size();
+        return true;
     }
 
     void expect(std::string_view token) {
         if (!match(token)) {
-            throw std::runtime_error("Expected '" + std::string(token) + "' in expression: " + std::string(source_));
+            throw std::runtime_error(std::format("Expected '{}' in expression: {}", token, source_));
         }
+    }
+
+    bool at_digit() const {
+        return pos_ < source_.size() && std::isdigit(static_cast<unsigned char>(source_[pos_])) != 0;
+    }
+
+    std::unique_ptr<Expr> parse_literal() {
+        constexpr std::int64_t base = 10;
+        std::int64_t val = 0;
+        for (; at_digit(); ++pos_) {
+            const std::int64_t digit = source_[pos_] - '0';
+            if (val > (std::numeric_limits<std::int64_t>::max() - digit) / base) {
+                throw std::runtime_error(std::format("Integer literal out of range in expression: {}", source_));
+            }
+            val = val * base + digit;
+        }
+        return std::make_unique<Expr>(Expr::Literal{.value = val});
+    }
+
+    // The argument and the closing parenthesis of a function of one scalar.
+    template <typename Node>
+    std::unique_ptr<Expr> parse_call() {
+        auto arg = parse_ternary();
+        expect(")");
+        return std::make_unique<Expr>(Node{.arg = std::move(arg)});
     }
 
     std::string parse_identifier() {
@@ -337,13 +407,13 @@ private:
             ++pos_;
         }
         if (pos_ == start) {
-            throw std::runtime_error("Expected identifier in expression: " + std::string(source_));
+            throw std::runtime_error(std::format("Expected identifier in expression: {}", source_));
         }
-        return std::string(source_.substr(start, pos_ - start));
+        return source_.substr(start, pos_ - start);
     }
 
     std::unique_ptr<Expr> parse_ternary() {
-        auto expr = parse_logical_or();
+        auto expr = parse_binary(0);
         if (match("?")) {
             auto then_expr = parse_ternary();
             expect(":");
@@ -357,154 +427,21 @@ private:
         return expr;
     }
 
-    std::unique_ptr<Expr> parse_logical_or() {
-        auto lhs = parse_logical_and();
-        while (match("||")) {
-            auto rhs = parse_logical_and();
-            lhs = std::make_unique<Expr>(
-                Expr::Binary{.op = BinaryOp::LogicalOr, .left = std::move(lhs), .right = std::move(rhs)});
+    // The binary operator of `level` that comes next, if any.
+    std::optional<BinaryOp> match_binary(int level) {
+        for (const BinaryToken &token : kBinaryTokens) {
+            if (token.level == level && match_op(token.text, token.longer)) return token.op;
         }
-        return lhs;
+        return std::nullopt;
     }
 
-    std::unique_ptr<Expr> parse_logical_and() {
-        auto lhs = parse_bit_or();
-        while (match("&&")) {
-            auto rhs = parse_bit_or();
-            lhs = std::make_unique<Expr>(
-                Expr::Binary{.op = BinaryOp::LogicalAnd, .left = std::move(lhs), .right = std::move(rhs)});
-        }
-        return lhs;
-    }
-
-    std::unique_ptr<Expr> parse_bit_or() {
-        auto lhs = parse_bit_xor();
-        while (match_op("|", "||")) {
-            auto rhs = parse_bit_xor();
-            lhs = std::make_unique<Expr>(
-                Expr::Binary{.op = BinaryOp::BitOr, .left = std::move(lhs), .right = std::move(rhs)});
-        }
-        return lhs;
-    }
-
-    std::unique_ptr<Expr> parse_bit_xor() {
-        auto lhs = parse_bit_and();
-        while (match("^")) {
-            auto rhs = parse_bit_and();
-            lhs = std::make_unique<Expr>(
-                Expr::Binary{.op = BinaryOp::BitXor, .left = std::move(lhs), .right = std::move(rhs)});
-        }
-        return lhs;
-    }
-
-    std::unique_ptr<Expr> parse_bit_and() {
-        auto lhs = parse_equality();
-        while (match_op("&", "&&")) {
-            auto rhs = parse_equality();
-            lhs = std::make_unique<Expr>(
-                Expr::Binary{.op = BinaryOp::BitAnd, .left = std::move(lhs), .right = std::move(rhs)});
-        }
-        return lhs;
-    }
-
-    std::unique_ptr<Expr> parse_equality() {
-        auto lhs = parse_relational();
-        while (true) {
-            if (match("==")) {
-                auto rhs = parse_relational();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Eq, .left = std::move(lhs), .right = std::move(rhs)});
-            } else if (match("!=")) {
-                auto rhs = parse_relational();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Ne, .left = std::move(lhs), .right = std::move(rhs)});
-            } else {
-                break;
-            }
-        }
-        return lhs;
-    }
-
-    std::unique_ptr<Expr> parse_relational() {
-        auto lhs = parse_shift();
-        while (true) {
-            if (match("<=")) {
-                auto rhs = parse_shift();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Le, .left = std::move(lhs), .right = std::move(rhs)});
-            } else if (match(">=")) {
-                auto rhs = parse_shift();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Ge, .left = std::move(lhs), .right = std::move(rhs)});
-            } else if (match_op("<", "<<")) {
-                auto rhs = parse_shift();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Lt, .left = std::move(lhs), .right = std::move(rhs)});
-            } else if (match_op(">", ">>")) {
-                auto rhs = parse_shift();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Gt, .left = std::move(lhs), .right = std::move(rhs)});
-            } else {
-                break;
-            }
-        }
-        return lhs;
-    }
-
-    std::unique_ptr<Expr> parse_shift() {
-        auto lhs = parse_additive();
-        while (true) {
-            if (match("<<")) {
-                auto rhs = parse_additive();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Shl, .left = std::move(lhs), .right = std::move(rhs)});
-            } else if (match(">>")) {
-                auto rhs = parse_additive();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Shr, .left = std::move(lhs), .right = std::move(rhs)});
-            } else {
-                break;
-            }
-        }
-        return lhs;
-    }
-
-    std::unique_ptr<Expr> parse_additive() {
-        auto lhs = parse_multiplicative();
-        while (true) {
-            if (match("+")) {
-                auto rhs = parse_multiplicative();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Add, .left = std::move(lhs), .right = std::move(rhs)});
-            } else if (match("-")) {
-                auto rhs = parse_multiplicative();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Sub, .left = std::move(lhs), .right = std::move(rhs)});
-            } else {
-                break;
-            }
-        }
-        return lhs;
-    }
-
-    std::unique_ptr<Expr> parse_multiplicative() {
-        auto lhs = parse_unary();
-        while (true) {
-            if (match("*")) {
-                auto rhs = parse_unary();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Mul, .left = std::move(lhs), .right = std::move(rhs)});
-            } else if (match("/")) {
-                auto rhs = parse_unary();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Div, .left = std::move(lhs), .right = std::move(rhs)});
-            } else if (match("%")) {
-                auto rhs = parse_unary();
-                lhs = std::make_unique<Expr>(
-                    Expr::Binary{.op = BinaryOp::Mod, .left = std::move(lhs), .right = std::move(rhs)});
-            } else {
-                break;
-            }
+    // A left-associative chain of the binary operators of `level` over operands of the tighter levels.
+    std::unique_ptr<Expr> parse_binary(int level) {
+        if (level == kBinaryLevels) return parse_unary();
+        auto lhs = parse_binary(level + 1);
+        while (const std::optional<BinaryOp> op = match_binary(level)) {
+            auto rhs = parse_binary(level + 1);
+            lhs = std::make_unique<Expr>(Expr::Binary{.op = *op, .left = std::move(lhs), .right = std::move(rhs)});
         }
         return lhs;
     }
@@ -532,14 +469,7 @@ private:
             expect(")");
             return inner;
         }
-        if (pos_ < source_.size() && std::isdigit(static_cast<unsigned char>(source_[pos_])) != 0) {
-            std::int64_t val = 0;
-            while (pos_ < source_.size() && std::isdigit(static_cast<unsigned char>(source_[pos_])) != 0) {
-                val = val * 10 + (source_[pos_] - '0');
-                ++pos_;
-            }
-            return std::make_unique<Expr>(Expr::Literal{.value = val});
-        }
+        if (at_digit()) return parse_literal();
 
         const std::string ident = parse_identifier();
         if (ident == "true") {
@@ -553,21 +483,9 @@ private:
         }
 
         if (match("(")) {
-            if (ident == "required_bits") {
-                auto arg = parse_ternary();
-                expect(")");
-                return std::make_unique<Expr>(Expr::RequiredBits{.arg = std::move(arg)});
-            }
-            if (ident == "popcount") {
-                auto arg = parse_ternary();
-                expect(")");
-                return std::make_unique<Expr>(Expr::Popcount{.arg = std::move(arg)});
-            }
-            if (ident == "bit") {
-                auto arg = parse_ternary();
-                expect(")");
-                return std::make_unique<Expr>(Expr::Bit{.arg = std::move(arg)});
-            }
+            if (ident == "required_bits") return parse_call<Expr::RequiredBits>();
+            if (ident == "popcount") return parse_call<Expr::Popcount>();
+            if (ident == "bit") return parse_call<Expr::Bit>();
             if (ident == "bits") {
                 auto val = parse_ternary();
                 expect(",");
@@ -598,7 +516,7 @@ private:
                     .start_index = std::move(start_index),
                 });
             }
-            throw std::runtime_error("Unknown function '" + ident + "' in dataset expression");
+            throw std::runtime_error(std::format("Unknown function '{}' in dataset expression", ident));
         }
 
         if (match("[")) {
@@ -654,6 +572,26 @@ std::int64_t read_param_value(const nlohmann::json &runtime_cfg, const nlohmann:
     return target.get<std::int64_t>();
 }
 
+// The number of values in the half-open range [start, end).
+std::size_t range_size(std::int64_t start, std::int64_t end) {
+    return end <= start ? 0 : static_cast<std::size_t>(as_unsigned(end) - as_unsigned(start));
+}
+
+// The last value of [start, end), or `start` if the range is empty.
+std::int64_t last_value(std::int64_t start, std::int64_t end) {
+    return end <= start ? start : end - 1;
+}
+
+// The expressions of the object `spec[key]`, by the name of the variable that each defines.
+std::unordered_map<std::string, std::string> read_lets(const nlohmann::json &spec, const char *key) {
+    std::unordered_map<std::string, std::string> lets;
+    if (!spec.contains(key)) return lets;
+    for (const auto &[name, expr_json] : spec.at(key).items()) {
+        lets.emplace(name, expr_json.is_string() ? expr_json.get<std::string>() : expr_json.dump());
+    }
+    return lets;
+}
+
 std::size_t saturating_mul(std::size_t lhs, std::size_t rhs) {
     if (lhs != 0 && rhs > std::numeric_limits<std::size_t>::max() / lhs) {
         return std::numeric_limits<std::size_t>::max();
@@ -672,12 +610,10 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
         }
     }
 
-    std::unordered_map<std::string, std::string> raw_static_lets;
-    if (spec.contains("let")) {
-        for (const auto &[name, expr_json] : spec.at("let").items()) {
-            raw_static_lets.emplace(name, expr_json.is_string() ? expr_json.get<std::string>() : expr_json.dump());
-        }
-    }
+    const std::unordered_map<std::string, std::string> raw_static_lets = read_lets(spec, "let");
+    const auto no_tuples = [](const std::string &name) -> std::size_t {
+        throw std::runtime_error(std::format("Tuple variable '{}' is not available in static context", name));
+    };
 
     std::set<std::string> compiling_static;
     const auto resolve_static_var = [&](this const auto &self, const std::string &name) -> std::size_t {
@@ -686,11 +622,9 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
         }
         if (auto it = raw_static_lets.find(name); it != raw_static_lets.end()) {
             if (!compiling_static.insert(name).second) {
-                throw std::runtime_error("Cyclic let definition for variable: " + name);
+                throw std::runtime_error(std::format("Cyclic let definition for variable: {}", name));
             }
-            ExprParser parser(it->second, self, [](const std::string &t) -> std::size_t {
-                throw std::runtime_error("Tuple variable '" + t + "' is not available in static context");
-            });
+            ExprParser parser(it->second, self, no_tuples);
             auto ast = parser.parse();
             const std::int64_t value = eval_scalar(*ast, env);
             const std::size_t slot = env.ensure_scalar_slot(name);
@@ -698,7 +632,7 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
             compiling_static.erase(name);
             return slot;
         }
-        throw std::runtime_error("Unknown variable in static dataset expression: " + name);
+        throw std::runtime_error(std::format("Unknown variable in static dataset expression: {}", name));
     };
 
     for (const auto &[name, _] : raw_static_lets) {
@@ -714,9 +648,7 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
             return node.get<bool>() ? 1 : 0;
         }
         if (node.is_string()) {
-            ExprParser parser(node.get<std::string>(), resolve_static_var, [](const std::string &t) -> std::size_t {
-                throw std::runtime_error("Tuple variable '" + t + "' is not available in static context");
-            });
+            ExprParser parser(node.get<std::string>(), resolve_static_var, no_tuples);
             return eval_scalar(*parser.parse(), env);
         }
         throw std::runtime_error("Expected integer, boolean, or expression string in dataset config");
@@ -747,8 +679,7 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
                 const std::int64_t end = eval_static_expr(range.at(1));
                 const std::size_t slot = env.ensure_scalar_slot(var_name);
                 compiled->quantifiers.push_back(Quantifier{Quantifier::Range{.slot = slot, .start = start, .end = end}});
-                compiled->domain_size = saturating_mul(
-                    compiled->domain_size, static_cast<std::size_t>(std::max<std::int64_t>(0, end - start)));
+                compiled->domain_size = saturating_mul(compiled->domain_size, range_size(start, end));
             } else if (q_json.contains("values")) {
                 std::vector<std::int64_t> values;
                 for (const auto &val_json : q_json.at("values")) {
@@ -759,20 +690,25 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
                 compiled->quantifiers.push_back(Quantifier{Quantifier::Values{.slot = slot, .values = std::move(values)}});
             } else if (q_json.contains("tuple")) {
                 const auto &tuple_spec = q_json.at("tuple");
-                const auto size = static_cast<std::size_t>(eval_static_expr(tuple_spec.at("size")));
+                const std::int64_t signed_size = eval_static_expr(tuple_spec.at("size"));
+                if (signed_size < 0) {
+                    throw std::runtime_error(std::format("Tuple size must be non-negative for variable: {}", var_name));
+                }
+                const auto size = static_cast<std::size_t>(signed_size);
                 const auto &range = tuple_spec.at("range");
                 const std::int64_t start = eval_static_expr(range.at(0));
                 const std::int64_t end = eval_static_expr(range.at(1));
                 const std::size_t tuple_slot = env.ensure_tuple_slot(var_name);
                 env.tuples[tuple_slot].assign(size, start);
-                const auto span = static_cast<std::size_t>(std::max<std::int64_t>(0, end - start));
+                const std::size_t cell_values = range_size(start, end);
                 for (std::size_t idx = 0; idx < size; ++idx) {
-                    compiled->domain_size = saturating_mul(compiled->domain_size, span);
+                    compiled->domain_size = saturating_mul(compiled->domain_size, cell_values);
                 }
                 compiled->quantifiers.push_back(Quantifier{
                     Quantifier::Tuple{.tuple_slot = tuple_slot, .size = size, .start = start, .end = end}});
             } else {
-                throw std::runtime_error("Unsupported quantifier specification for variable: " + var_name);
+                throw std::runtime_error(
+                    std::format("Unsupported quantifier specification for variable: {}", var_name));
             }
         }
     }
@@ -784,20 +720,15 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
             const std::size_t max_examples = runtime_cfg.at(section).at("max_examples").get<std::size_t>();
             if (max_examples < compiled->domain_size) {
                 if (max_examples == 0) {
-                    throw std::runtime_error(section + ".max_examples must be positive");
+                    throw std::runtime_error(std::format("{}.max_examples must be positive", section));
                 }
-                throw std::runtime_error(section +
-                                         ".max_examples sampling is not supported by the C++ dataset generator yet");
+                throw std::runtime_error(std::format(
+                    "{}.max_examples sampling is not supported by the C++ dataset generator yet", section));
             }
         }
     }
 
-    std::unordered_map<std::string, std::string> raw_row_lets;
-    if (spec.contains("let_row")) {
-        for (const auto &[name, expr_json] : spec.at("let_row").items()) {
-            raw_row_lets.emplace(name, expr_json.is_string() ? expr_json.get<std::string>() : expr_json.dump());
-        }
-    }
+    const std::unordered_map<std::string, std::string> raw_row_lets = read_lets(spec, "let_row");
 
     std::set<std::string> compiling_row;
 
@@ -805,7 +736,7 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
         if (auto it = env.tuple_slots.find(name); it != env.tuple_slots.end()) {
             return it->second;
         }
-        throw std::runtime_error("Unknown tuple variable in dataset expression: " + name);
+        throw std::runtime_error(std::format("Unknown tuple variable in dataset expression: {}", name));
     };
 
     const auto resolve_row_var = [&](this const auto &self, const std::string &name) -> std::size_t {
@@ -814,7 +745,7 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
         }
         if (auto it = raw_row_lets.find(name); it != raw_row_lets.end()) {
             if (!compiling_row.insert(name).second) {
-                throw std::runtime_error("Cyclic let_row definition for variable: " + name);
+                throw std::runtime_error(std::format("Cyclic let_row definition for variable: {}", name));
             }
             ExprParser parser(it->second, self, resolve_tuple_var);
             auto ast = parser.parse();
@@ -823,7 +754,7 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
             compiling_row.erase(name);
             return slot;
         }
-        throw std::runtime_error("Unknown variable in dataset expression: " + name);
+        throw std::runtime_error(std::format("Unknown variable in dataset expression: {}", name));
     };
 
     for (const auto &[name, _] : raw_row_lets) {
@@ -848,8 +779,8 @@ std::shared_ptr<QuantifiedSpec> compile_dataset_spec(const nlohmann::json &spec,
     return compiled;
 }
 
-template <typename Visit>
 // Calls `visit` with `scratch` set to every quantifier assignment; the first quantifier varies slowest.
+template <typename Visit>
 void for_each_point(const QuantifiedSpec &spec, EvalEnv &scratch, const Visit &visit) {
     const auto run = [&spec, &visit, &scratch](this const auto &self, std::size_t q_idx) -> void {
         if (q_idx == spec.quantifiers.size()) {
@@ -890,15 +821,6 @@ void for_each_point(const QuantifiedSpec &spec, EvalEnv &scratch, const Visit &v
 }
 
 }  // namespace
-
-Example::Example(std::initializer_list<bool> input_values, std::initializer_list<std::optional<bool>> output_values) {
-    for (const bool value : input_values) {
-        push_input(value);
-    }
-    for (const auto &value : output_values) {
-        push_output(value);
-    }
-}
 
 std::size_t Example::input_count() const {
     return inputs.size();
@@ -966,12 +888,12 @@ std::optional<Example> QuantifiedSpec::evaluate_point(EvalEnv &scratch) const {
     for (const auto &ast : outputs) {
         emit_bits(*ast, scratch, out_bits);
     }
-    return make_example(in_bits, out_bits, num_inputs, num_outputs);
+    return make_example(std::move(in_bits), std::move(out_bits), num_inputs, num_outputs);
 }
 
 void QuantifiedSpec::assign_random(EvalEnv &scratch, std::mt19937_64 &rng) const {
     auto pick = [&](std::int64_t start, std::int64_t end) {
-        return std::uniform_int_distribution<std::int64_t>(start, std::max(start, end - 1))(rng);
+        return std::uniform_int_distribution<std::int64_t>(start, last_value(start, end))(rng);
     };
     for (const Quantifier &quantifier : quantifiers) {
         std::visit(
@@ -1002,16 +924,21 @@ void assign_corner(const QuantifiedSpec &spec, EvalEnv &env, bool high) {
             [&](const auto &q) {
                 using T = std::decay_t<decltype(q)>;
                 if constexpr (std::is_same_v<T, Quantifier::Range>) {
-                    env.scalars[q.slot] = high ? std::max(q.start, q.end - 1) : q.start;
+                    env.scalars[q.slot] = high ? last_value(q.start, q.end) : q.start;
                 } else if constexpr (std::is_same_v<T, Quantifier::Values>) {
                     if (!q.values.empty()) env.scalars[q.slot] = high ? q.values.back() : q.values.front();
                 } else {
-                    env.tuples[q.tuple_slot].assign(q.size, high ? std::max(q.start, q.end - 1) : q.start);
+                    env.tuples[q.tuple_slot].assign(q.size, high ? last_value(q.start, q.end) : q.start);
                 }
             },
             quantifier.spec);
     }
 }
+
+// Random points may repeat or fall outside the `where` clause, so sampling gets this many attempts per requested
+// example, and some more to fill a small basis.
+constexpr std::size_t kSeedAttemptsPerExample = 64;
+constexpr std::size_t kSeedExtraAttempts = 256;
 
 }  // namespace
 
@@ -1039,7 +966,7 @@ std::vector<Example> seed_basis(const QuantifiedSpec &spec, std::size_t count, u
                 using T = std::decay_t<decltype(q)>;
                 if constexpr (std::is_same_v<T, Quantifier::Range>) {
                     const std::int64_t low = q.start;
-                    const std::int64_t high = std::max(q.start, q.end - 1);
+                    const std::int64_t high = last_value(q.start, q.end);
                     for (const bool base_high : {false, true}) {
                         assign_corner(spec, env, base_high);
                         env.scalars[q.slot] = base_high ? low : high;
@@ -1055,7 +982,7 @@ std::vector<Example> seed_basis(const QuantifiedSpec &spec, std::size_t count, u
                     }
                 } else {
                     const std::int64_t low = q.start;
-                    const std::int64_t high = std::max(q.start, q.end - 1);
+                    const std::int64_t high = last_value(q.start, q.end);
                     for (const bool base_high : {false, true}) {
                         for (std::size_t cell = 0; cell < q.size; ++cell) {
                             assign_corner(spec, env, base_high);
@@ -1069,7 +996,7 @@ std::vector<Example> seed_basis(const QuantifiedSpec &spec, std::size_t count, u
     }
 
     std::mt19937_64 rng(seed);
-    const std::size_t max_attempts = count * 64 + 256;
+    const std::size_t max_attempts = count * kSeedAttemptsPerExample + kSeedExtraAttempts;
     for (std::size_t attempt = 0; attempt < max_attempts && basis.size() < count; ++attempt) {
         spec.assign_random(env, rng);
         add_current();
@@ -1116,4 +1043,39 @@ Config build_dataset_from_config(const nlohmann::json &cfg, const DatasetLoadOpt
         throw std::runtime_error("Dataset contains no examples");
     }
     return dataset;
+}
+
+namespace {
+
+// The bits that `text` spells from left to right: character `i` is bit `i`.
+boost::dynamic_bitset<> bits_from_text(std::string_view text) {
+    boost::dynamic_bitset<> bits(text.size());
+    for (std::size_t idx = 0; idx < text.size(); ++idx) {
+        if (text[idx] != '0' && text[idx] != '1') {
+            throw std::invalid_argument(std::format("Example bits must be 0 or 1: {}", text));
+        }
+        bits[idx] = text[idx] == '1';
+    }
+    return bits;
+}
+
+}  // namespace
+
+Example make_example(std::string_view inputs, std::string_view outputs, std::optional<std::string_view> dont_care) {
+    if (dont_care.has_value() && dont_care->size() != outputs.size()) {
+        throw std::invalid_argument("Example needs one don't-care bit per output");
+    }
+    return {
+        .inputs = bits_from_text(inputs),
+        .output_values = bits_from_text(outputs),
+        .output_dont_care =
+            dont_care.has_value() ? bits_from_text(*dont_care) : boost::dynamic_bitset<>(outputs.size()),
+    };
+}
+
+Example make_example(std::initializer_list<bool> inputs, std::initializer_list<std::optional<bool>> outputs) {
+    Example example;
+    for (const bool value : inputs) example.push_input(value);
+    for (const std::optional<bool> value : outputs) example.push_output(value);
+    return example;
 }

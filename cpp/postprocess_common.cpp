@@ -7,14 +7,34 @@
 #include "program.hpp"
 
 #include <cstddef>
+#include <cstdint>
 
 #include <algorithm>
 #include <chrono>
 #include <exception>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+std::uint64_t stable_hash(unsigned seed, std::string_view key, std::size_t salt) {
+    // FNV-1a over the key; the seed and the salt are spread over the initial state by the 64-bit golden ratio.
+    constexpr std::uint64_t golden_ratio = 0x9e3779b97f4a7c15ULL;
+    constexpr std::uint64_t fnv_prime = 1099511628211ULL;
+    std::uint64_t hash = static_cast<std::uint64_t>(seed) ^ (salt + golden_ratio);
+    for (const char ch : key) {
+        hash ^= static_cast<unsigned char>(ch);
+        hash *= fnv_prime;
+    }
+    return hash;
+}
+
+namespace {
+
+constexpr double kMillisecondsPerSecond = 1000.0;
+
+}  // namespace
 
 BaseSimulation::BaseSimulation(const Program &base, const PackedExamples &packed)
     : base_(base),
@@ -59,7 +79,7 @@ std::optional<int> GeneratorRun::remaining_timeout_ms() {
         record_timeout();
         return 0;
     }
-    return std::max(1, static_cast<int>(remaining * 1000.0));
+    return std::max(1, static_cast<int>(remaining * kMillisecondsPerSecond));
 }
 
 void GeneratorRun::consider() {

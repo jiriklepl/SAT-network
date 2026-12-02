@@ -14,10 +14,6 @@
 
 namespace {
 
-std::size_t source_count(const Program &program, int num_inputs) {
-    return static_cast<std::size_t>(num_inputs) + 1 + program.instrs.size();
-}
-
 std::size_t at(int source) {
     return static_cast<std::size_t>(source);
 }
@@ -26,7 +22,7 @@ std::size_t at(int source) {
 
 std::vector<int> source_depths(const Program &program, int num_inputs) {
     std::vector<int> depths(at(num_inputs) + 1, 0);
-    depths.reserve(source_count(program, num_inputs));
+    depths.reserve(at(source_count(program, num_inputs)));
     for (const Instruction &instr : program.instrs) {
         int deepest = 0;
         for (const int operand : operands(instr)) deepest = std::max(deepest, depths[at(operand)]);
@@ -37,7 +33,7 @@ std::vector<int> source_depths(const Program &program, int num_inputs) {
 
 std::vector<double> source_tree_sizes(const Program &program, int num_inputs) {
     std::vector<double> sizes(at(num_inputs) + 1, 0.0);
-    sizes.reserve(source_count(program, num_inputs));
+    sizes.reserve(at(source_count(program, num_inputs)));
     for (const Instruction &instr : program.instrs) {
         double size = 1.0;
         for (const int operand : operands(instr)) size += sizes[at(operand)];
@@ -88,7 +84,7 @@ std::vector<int> instruction_fanouts(const Program &program, int num_inputs) {
 }
 
 std::vector<std::vector<int>> source_users(const Program &program, int num_inputs) {
-    std::vector<std::vector<int>> users(source_count(program, num_inputs));
+    std::vector<std::vector<int>> users(at(source_count(program, num_inputs)));
     for (std::size_t idx = 0; idx < program.instrs.size(); ++idx) {
         const int user = temp_source(static_cast<int>(idx), num_inputs);
         for (const int operand : operands(program.instrs[idx])) {
@@ -100,7 +96,7 @@ std::vector<std::vector<int>> source_users(const Program &program, int num_input
 }
 
 std::vector<bool> transitive_fanout(const Program &program, int num_inputs, int source) {
-    std::vector<bool> depends(source_count(program, num_inputs), false);
+    std::vector<bool> depends(at(source_count(program, num_inputs)), false);
     depends[at(source)] = true;
     // Instructions only read earlier sources, so nothing before `source` can depend on it.
     const std::size_t first = source <= num_inputs ? 0 : at(temp_index_from_source(source, num_inputs)) + 1;
@@ -164,7 +160,7 @@ PackedMask observability_mask(const Program &program, const PackedExamples &pack
         const Instruction &instr = program.instrs[idx];
         if (std::ranges::none_of(operands(instr), [&](int operand) { return changed[at(operand)]; })) continue;
         const auto target = at(temp_source(static_cast<int>(idx), num_inputs));
-        PackedMask updated = apply_instruction_mask(instr, value(instr.s1), value(instr.s2), value(instr.s3));
+        PackedMask updated = evaluate_instruction(instr, value);
         if (updated == values[target]) continue;
         flipped[target] = std::move(updated);
         changed[target] = true;

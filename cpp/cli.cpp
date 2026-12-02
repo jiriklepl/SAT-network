@@ -17,6 +17,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <exception>
+#include <format>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -29,8 +30,23 @@
 
 namespace {
 
+// Exit codes of `run_cli`.
+constexpr int kExitSuccess = 0;
+constexpr int kExitNoProgram = 1;  // unsatisfiable, undecided, or a program that failed verification
+constexpr int kExitError = 2;
+
 [[noreturn]] void usage_error(const std::string &message) {
     throw std::runtime_error(message);
+}
+
+// The value of the count option `name`, which has to be at least `minimum`.
+std::size_t count_option(const cxxopts::ParseResult &parsed, const std::string &name, std::size_t minimum = 0) {
+    const int value = parsed[name].as<int>();
+    if (std::cmp_less(value, minimum)) {
+        usage_error(minimum == 0 ? std::format("--{} must be non-negative", name)
+                                 : std::format("--{} must be at least {}", name, minimum));
+    }
+    return static_cast<std::size_t>(value);
 }
 
 std::vector<PostProcessScorePhase> parse_post_process_score(std::string_view value) {
@@ -53,7 +69,7 @@ std::vector<PostProcessScorePhase> parse_post_process_score(std::string_view val
                 phase.push_back(
                     {.metric = post_process_score_metric_by_name(metric_text), .descending = descending});
             } catch (const std::exception &) {
-                usage_error("Unsupported --post-process-score metric: " + std::string(metric_text));
+                usage_error(std::format("Unsupported --post-process-score metric: {}", metric_text));
             }
         }
         phases.push_back(std::move(phase));
@@ -64,6 +80,18 @@ std::vector<PostProcessScorePhase> parse_post_process_score(std::string_view val
 
 cxxopts::Options make_options() {
     cxxopts::Options options("sat_synth_cpp", "Synthesize a logic program with z3");
+    // The defaults are those of `CliOptions`.
+    const CliOptions defaults;
+    const auto count = [](std::size_t value) { return cxxopts::value<int>()->default_value(std::to_string(value)); };
+    const auto size = [](std::size_t value) {
+        return cxxopts::value<std::size_t>()->default_value(std::to_string(value));
+    };
+    const std::string default_score(post_process_score_metric_name(PostProcessScoreMetric::ProgramLength));
+    const std::string resynthesis_maxnodes_help =
+        std::format("Maximum local SAT resynthesis window size (default: {}, or {} with --lut3)",
+                    kDefaultResynthesisMaxNodes, kDefaultLutResynthesisMaxNodes);
+    const std::string solver_help =
+        std::format("Solver to use: {}, {}, {}", kSolverZ3, kSolverSimpleTactic, kSolverCtxSimplifyTactic);
     // clang-format off
     options.add_options()
         ("config", "Path to a JSON config", cxxopts::value<std::string>())
@@ -76,17 +104,17 @@ cxxopts::Options make_options() {
         ("make-blif", "Output the problem specification in BLIF format and exit")
         ("output-blif", "Output the found program in BLIF format")
         ("post-process", "Shorten the solved program by local search")
-        ("post-process-beam-width", "Maximum post-processing beam width", cxxopts::value<int>()->default_value("1"))
-        ("post-process-beam-rounds", "Maximum post-processing rounds per score phase; 0 means unlimited", cxxopts::value<int>()->default_value("0"))
-        ("post-process-plateau-rounds", "Consecutive rounds without improvement before a score phase stops; 0 means unlimited", cxxopts::value<int>()->default_value("32"))
-        ("post-process-beam-candidates", "Maximum candidates per generator and beam state; 0 means unlimited", cxxopts::value<int>()->default_value("0"))
-        ("post-process-score", "Comma-separated post-processing score metrics; use ; for phases and -metric for descending", cxxopts::value<std::string>()->default_value("program-length"))
-        ("post-process-replace-patience", "Replacement candidates per instruction; 0 means unlimited", cxxopts::value<int>()->default_value("50"))
-        ("post-process-resynthesis-maxnodes", "Maximum local SAT resynthesis window size (default: 5, or 4 with --lut3)", cxxopts::value<int>())
-        ("post-process-resynthesis-patience", "Maximum resynthesized windows per beam state; 0 means unlimited", cxxopts::value<int>()->default_value("1"))
+        ("post-process-beam-width", "Maximum post-processing beam width", count(defaults.post_process_beam_width))
+        ("post-process-beam-rounds", "Maximum post-processing rounds per score phase; 0 means unlimited", count(defaults.post_process_beam_rounds))
+        ("post-process-plateau-rounds", "Consecutive rounds without improvement before a score phase stops; 0 means unlimited", count(defaults.post_process_plateau_rounds))
+        ("post-process-beam-candidates", "Maximum candidates per generator and beam state; 0 means unlimited", count(defaults.post_process_beam_candidates))
+        ("post-process-score", "Comma-separated post-processing score metrics; use ; for phases and -metric for descending", cxxopts::value<std::string>()->default_value(default_score))
+        ("post-process-replace-patience", "Replacement candidates per instruction; 0 means unlimited", count(defaults.post_process_replace_patience))
+        ("post-process-resynthesis-maxnodes", resynthesis_maxnodes_help, cxxopts::value<int>())
+        ("post-process-resynthesis-patience", "Maximum resynthesized windows per beam state; 0 means unlimited", count(defaults.post_process_resynthesis_patience))
         ("generator-timeout", "Maximum seconds spent in each post-process candidate generator; 0 means unlimited", cxxopts::value<double>()->default_value("0"))
         ("instructions", "Override number of SSA instructions", cxxopts::value<int>())
-        ("solver", "Solver to use: z3, simple-tactic, ctx-simplify-tactic", cxxopts::value<std::string>()->default_value("simple-tactic"))
+        ("solver", solver_help, cxxopts::value<std::string>()->default_value(defaults.solver))
         ("encode-boolean", "Enable boolean source/output selection encoding")
         ("balanced-select", "Use balanced ITE trees for source/output selectors")
         ("force-ordered", "Enable ordered-instruction constraints")
@@ -96,11 +124,11 @@ cxxopts::Options make_options() {
         ("batch-size", "Number of examples to add per encoded batch", cxxopts::value<std::size_t>())
         ("do-all", "Synthesize for all example batches at once")
         ("cegis", "Use counterexample-guided solving")
-        ("cegis-initial-size", "Initial number of examples for --cegis", cxxopts::value<std::size_t>()->default_value("64"))
-        ("cegis-counterexamples", "Maximum counterexamples to add per CEGIS iteration", cxxopts::value<std::size_t>()->default_value("1"))
+        ("cegis-initial-size", "Initial number of examples for --cegis", size(defaults.cegis_initial_size))
+        ("cegis-counterexamples", "Maximum counterexamples to add per CEGIS iteration", size(defaults.cegis_counterexamples))
         ("max-materialized-examples", "Largest quantified dataset to unroll into explicit examples; bigger domains are solved symbolically with CEGIS", cxxopts::value<std::size_t>())
         ("no-shuffle", "Disable shuffling of examples")
-        ("seed", "Seed for shuffling examples", cxxopts::value<unsigned>()->default_value("0"))
+        ("seed", "Seed for shuffling examples", cxxopts::value<unsigned>()->default_value(std::to_string(defaults.seed)))
         ("quiet", "Suppress informational output")
         ("v,verbose", "Increase human-readable progress logging; repeat for trace output")
         ("profile", "Print C++ phase timings and counters to stderr")
@@ -118,16 +146,16 @@ Config load_requested_config(const CliOptions &cli) {
     load_options.max_materialized_examples =
         cli.max_materialized_examples.value_or(exports_full_dataset(cli) ? kExportMaxMaterializedExamples
                                                                          : kDefaultMaxMaterializedExamples);
-    load_options.basis_size = std::max(cli.cegis_initial_size, static_cast<std::size_t>(kDefaultBasisSize));
+    load_options.basis_size = std::max(cli.cegis_initial_size, kDefaultBasisSize);
     load_options.seed = cli.seed;
     Config cfg = cli.config_path.empty()
                      ? build_dataset_from_config(default_dataset_config(cli.dataset_name), load_options)
                      : load_config(cli.config_path, load_options);
     if (exports_full_dataset(cli) && !cfg.fully_materialized) {
-        throw std::runtime_error("the quantified dataset has " + std::to_string(cfg.domain_size) +
-                                 " rows, which exceeds --max-materialized-examples (" +
-                                 std::to_string(load_options.max_materialized_examples) +
-                                 "); it cannot be exported without unrolling");
+        throw std::runtime_error(std::format("the quantified dataset has {} rows, which exceeds "
+                                             "--max-materialized-examples ({}); it cannot be exported without "
+                                             "unrolling",
+                                             cfg.domain_size, load_options.max_materialized_examples));
     }
     if (cli.instructions.has_value()) cfg.instructions = *cli.instructions;
     if (cfg.instructions < 0) throw std::runtime_error("--instructions must be non-negative");
@@ -195,7 +223,7 @@ void print_profile(std::ostream &err, const ProfileData &profile) {
     for (std::size_t idx = 0; idx < kPostProcessGeneratorCount; ++idx) {
         const GeneratorProfile &generator = profile.post_processing_generators[idx];
         const std::string prefix =
-            "post_processing_" + std::string(post_process_generator_name(static_cast<PostProcessGenerator>(idx)));
+            std::format("post_processing_{}", post_process_generator_name(static_cast<PostProcessGenerator>(idx)));
         print(prefix + "_generator_seconds", generator.seconds);
         print(prefix + "_candidates_considered", generator.considered);
         print(prefix + "_candidates_materialized", generator.materialized);
@@ -218,15 +246,14 @@ Assumptions load_assumptions(const CliOptions &cli, const Config &cfg, std::istr
         return {};
     }
 
-    ProgramSpec spec = make_program_spec(cfg);
-    spec.lut3 = cli.lut3;
+    const ProgramSpec spec = make_program_spec(cfg, cli.lut3);
     if (cli.assume_path == "-") {
         return parse_assumptions(in, spec);
     }
 
     std::ifstream file(cli.assume_path);
     if (!file) {
-        throw std::runtime_error("Assume file not found: " + cli.assume_path);
+        throw std::runtime_error(std::format("Assume file not found: {}", cli.assume_path));
     }
     return parse_assumptions(file, spec);
 }
@@ -273,8 +300,8 @@ CliOptions parse_args(int argc, char **argv) {
     options.no_shuffle = parsed.contains("no-shuffle");
     options.seed = parsed["seed"].as<unsigned>();
     options.quiet = parsed.contains("quiet");
-    options.verbosity = 1 + static_cast<int>(parsed.count("verbose"));
-    if (options.quiet) options.verbosity = 0;
+    options.verbosity =
+        options.quiet ? log_level::kQuiet : log_level::kResult + static_cast<int>(parsed.count("verbose"));
     options.list_datasets = parsed.contains("list-datasets");
     options.dump_dataset = parsed.contains("dump-dataset");
     options.make_smt2 = parsed.contains("make-smt2");
@@ -283,18 +310,6 @@ CliOptions parse_args(int argc, char **argv) {
     options.output_blif = parsed.contains("output-blif");
     options.profile = parsed.contains("profile");
     options.post_process = parsed.contains("post-process");
-    const int post_process_beam_width = parsed["post-process-beam-width"].as<int>();
-    const int post_process_beam_rounds = parsed["post-process-beam-rounds"].as<int>();
-    const int post_process_plateau_rounds = parsed["post-process-plateau-rounds"].as<int>();
-    const int post_process_beam_candidates = parsed["post-process-beam-candidates"].as<int>();
-    const std::string post_process_score = parsed["post-process-score"].as<std::string>();
-    const int post_process_replace_patience = parsed["post-process-replace-patience"].as<int>();
-    const int post_process_resynthesis_maxnodes =
-        parsed.contains("post-process-resynthesis-maxnodes")
-            ? parsed["post-process-resynthesis-maxnodes"].as<int>()
-            : static_cast<int>(options.lut3 ? kDefaultLutResynthesisMaxNodes : kDefaultResynthesisMaxNodes);
-    const int post_process_resynthesis_patience = parsed["post-process-resynthesis-patience"].as<int>();
-    const double generator_timeout = parsed["generator-timeout"].as<double>();
 
     if (options.list_datasets) return options;
     if (options.config_path.empty() == options.dataset_name.empty()) {
@@ -309,23 +324,21 @@ CliOptions parse_args(int argc, char **argv) {
     if (options.batch_size.has_value() && *options.batch_size == 0) usage_error("--batch-size must be positive");
     if (options.cegis_initial_size == 0) usage_error("--cegis-initial-size must be positive");
     if (options.cegis_counterexamples == 0) usage_error("--cegis-counterexamples must be positive");
-    if (post_process_beam_width < 1) usage_error("--post-process-beam-width must be at least 1");
-    if (post_process_beam_rounds < 0) usage_error("--post-process-beam-rounds must be non-negative");
-    if (post_process_plateau_rounds < 0) usage_error("--post-process-plateau-rounds must be non-negative");
-    if (post_process_beam_candidates < 0) usage_error("--post-process-beam-candidates must be non-negative");
-    options.post_process_score_phases = parse_post_process_score(post_process_score);
-    if (post_process_replace_patience < 0) usage_error("--post-process-replace-patience must be non-negative");
-    if (post_process_resynthesis_maxnodes < 2) usage_error("--post-process-resynthesis-maxnodes must be at least 2");
-    if (post_process_resynthesis_patience < 0) usage_error("--post-process-resynthesis-patience must be non-negative");
-    if (generator_timeout < 0.0) usage_error("--generator-timeout must be non-negative");
-    options.post_process_beam_width = static_cast<std::size_t>(post_process_beam_width);
-    options.post_process_beam_rounds = static_cast<std::size_t>(post_process_beam_rounds);
-    options.post_process_plateau_rounds = static_cast<std::size_t>(post_process_plateau_rounds);
-    options.post_process_beam_candidates = static_cast<std::size_t>(post_process_beam_candidates);
-    options.post_process_replace_patience = static_cast<std::size_t>(post_process_replace_patience);
-    options.post_process_resynthesis_maxnodes = static_cast<std::size_t>(post_process_resynthesis_maxnodes);
-    options.post_process_resynthesis_patience = static_cast<std::size_t>(post_process_resynthesis_patience);
-    options.generator_timeout = generator_timeout;
+    options.post_process_beam_width = count_option(parsed, "post-process-beam-width", 1);
+    options.post_process_beam_rounds = count_option(parsed, "post-process-beam-rounds");
+    options.post_process_plateau_rounds = count_option(parsed, "post-process-plateau-rounds");
+    options.post_process_beam_candidates = count_option(parsed, "post-process-beam-candidates");
+    options.post_process_score_phases = parse_post_process_score(parsed["post-process-score"].as<std::string>());
+    options.post_process_replace_patience = count_option(parsed, "post-process-replace-patience");
+    if (parsed.contains("post-process-resynthesis-maxnodes")) {
+        options.post_process_resynthesis_maxnodes =
+            count_option(parsed, "post-process-resynthesis-maxnodes", kMinResynthesisMaxNodes);
+    } else if (options.lut3) {
+        options.post_process_resynthesis_maxnodes = kDefaultLutResynthesisMaxNodes;
+    }
+    options.post_process_resynthesis_patience = count_option(parsed, "post-process-resynthesis-patience");
+    options.generator_timeout = parsed["generator-timeout"].as<double>();
+    if (options.generator_timeout < 0.0) usage_error("--generator-timeout must be non-negative");
     return options;
 }
 
@@ -334,23 +347,23 @@ int run_cli(int argc, char **argv, std::istream &in, std::ostream &out, std::ost
         const CliOptions cli = parse_args(argc, argv);
         if (cli.help) {
             print_usage(out);
-            return 0;
+            return kExitSuccess;
         }
         const Logger logger(cli.verbosity, err);
         if (cli.list_datasets) {
             for (const auto &name : available_dataset_names()) {
                 out << name << "\n";
             }
-            return 0;
+            return kExitSuccess;
         }
 
         ProfileData profile;
         const auto dataset_start = Clock::now();
         Config cfg = load_requested_config(cli);
         if (cli.profile) profile.dataset_generation_seconds = elapsed_seconds(dataset_start);
-        logger.log(2, "Loaded configuration with " + std::to_string(cfg.examples.size()) + " examples, " +
-                          std::to_string(cfg.num_inputs) + " inputs, " + std::to_string(cfg.num_outputs) +
-                          " outputs, and " + std::to_string(cfg.instructions) + " instructions");
+        logger.log(log_level::kProgress,
+                   "Loaded configuration with {} examples, {} inputs, {} outputs, and {} instructions",
+                   cfg.examples.size(), cfg.num_inputs, cfg.num_outputs, cfg.instructions);
         const auto exit_with_profile = [&](int code) {
             if (cli.profile) print_profile(err, profile);
             return code;
@@ -358,11 +371,11 @@ int run_cli(int argc, char **argv, std::istream &in, std::ostream &out, std::ost
 
         if (cli.dump_dataset) {
             out << config_to_json(cfg).dump(2) << "\n";
-            return exit_with_profile(0);
+            return exit_with_profile(kExitSuccess);
         }
         if (cli.make_blif) {
             export_spec_blif(out, cfg.examples, cfg.num_inputs, cfg.num_outputs);
-            return exit_with_profile(0);
+            return exit_with_profile(kExitSuccess);
         }
 
         if (!cli.no_shuffle) {
@@ -376,44 +389,34 @@ int run_cli(int argc, char **argv, std::istream &in, std::ostream &out, std::ost
 
         if (cli.make_smt2) {
             out << make_smt2(cfg, solve_options);
-            return exit_with_profile(0);
+            return exit_with_profile(kExitSuccess);
         }
         if (cli.make_dimacs) {
             out << make_dimacs(cfg, solve_options);
-            return exit_with_profile(0);
+            return exit_with_profile(kExitSuccess);
         }
 
-        logger.log(1, "Built program structure with " + std::to_string(cfg.instructions) + " instructions");
+        logger.log(log_level::kResult, "Built program structure with {} instructions", cfg.instructions);
         const SolveResult result = solve_config(cfg, solve_options);
-        const LutTableStyle table_style = cli.lut3_expressions ? LutTableStyle::Expression : LutTableStyle::Byte;
-        if (result.status == SolveStatus::Sat) {
+        if (result.program.has_value()) {
             if (cli.output_blif) {
                 emit_program_blif(out, *result.program, cfg.num_inputs);
             } else {
-                emit_program(out, *result.program, cfg.num_inputs, table_style);
+                emit_program(out, *result.program, cfg.num_inputs,
+                             cli.lut3_expressions ? LutTableStyle::Expression : LutTableStyle::Byte);
             }
-            logger.log(1, "SAT in " + std::to_string(result.elapsed_seconds) + " seconds");
-            return exit_with_profile(0);
         }
         if (result.status == SolveStatus::VerificationFailed) {
-            if (result.program.has_value()) {
-                if (cli.output_blif) {
-                    emit_program_blif(out, *result.program, cfg.num_inputs);
-                } else {
-                    emit_program(out, *result.program, cfg.num_inputs, table_style);
-                }
-            }
             err << "Total mismatches: " << result.mismatch_count << "\n";
-            return exit_with_profile(1);
+            return exit_with_profile(kExitNoProgram);
         }
-        if (result.status == SolveStatus::Unsat) {
-            logger.log(1, "UNSAT in " + std::to_string(result.elapsed_seconds) + " seconds");
-            return exit_with_profile(1);
-        }
-        logger.log(1, "UNKNOWN in " + std::to_string(result.elapsed_seconds) + " seconds");
-        return exit_with_profile(1);
+        const std::string_view outcome = result.status == SolveStatus::Sat     ? "SAT"
+                                         : result.status == SolveStatus::Unsat ? "UNSAT"
+                                                                               : "UNKNOWN";
+        logger.log(log_level::kResult, "{} in {} seconds", outcome, result.elapsed_seconds);
+        return exit_with_profile(result.status == SolveStatus::Sat ? kExitSuccess : kExitNoProgram);
     } catch (const std::exception &exc) {
         err << exc.what() << "\n";
-        return 2;
+        return kExitError;
     }
 }

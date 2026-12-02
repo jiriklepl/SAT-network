@@ -4,6 +4,7 @@
 
 #include <cstddef>
 
+#include <format>
 #include <fstream>
 #include <optional>
 #include <stdexcept>
@@ -77,7 +78,7 @@ Config load_explicit_examples(const nlohmann::json &cfg) {
 Config load_config(const std::string &path, const DatasetLoadOptions &options) {
     std::ifstream in(path);
     if (!in) {
-        throw std::runtime_error("Config file not found: " + path);
+        throw std::runtime_error(std::format("Config file not found: {}", path));
     }
     nlohmann::json cfg;
     in >> cfg;

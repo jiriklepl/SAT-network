@@ -51,6 +51,10 @@ private:
     std::vector<z3::expr> output_cares_;
 };
 
+// Counterexamples that the oracle asks the symbolic verifier for when it refutes a candidate: a few rows sharpen
+// the example basis more than one does and cost little once the solver has found the first.
+constexpr std::size_t kOracleCounterexamples = 4;
+
 // Unified candidate verification oracle combining fast 64-bit word-parallel simulation on the active
 // `PackedExamples` basis with exact symbolic miter verification for unmaterialized quantified specs.
 class VerificationOracle {
@@ -69,7 +73,8 @@ public:
     void add_examples(std::span<const Example> learned);
 
     bool verify_candidate(const Program &candidate, const std::string &canonical_key = {},
-                          std::optional<int> timeout_ms = std::nullopt, std::size_t max_counterexamples = 4);
+                          std::optional<int> timeout_ms = std::nullopt,
+                          std::size_t max_counterexamples = kOracleCounterexamples);
 
 private:
     std::vector<Example> examples_;

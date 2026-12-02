@@ -10,6 +10,7 @@
 
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 struct PackedTestEncoding {
@@ -30,4 +31,7 @@ void add_example_constraints(z3::context &ctx, z3::solver &solver, std::span<con
                              const std::string &tag, const ProgramSpec &spec, const EncodingOptions &options,
                              ProfileData *profile = nullptr);
 Program extract_program(z3::context &ctx, const z3::model &model, const ProgramSpec &spec);
-z3::solver make_solver(z3::context &ctx, const std::string &solver_choice);
+// The tactic that simplifies with `simplifier`, bit-blasts and hands the result to `backend`.
+z3::tactic bit_blast_tactic(z3::context &ctx, const char *simplifier, const char *backend);
+// `solver_choice` is one of the `kSolver...` names of program.hpp.
+z3::solver make_solver(z3::context &ctx, std::string_view solver_choice = kDefaultSolver);

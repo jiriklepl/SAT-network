@@ -1,9 +1,11 @@
 #pragma once
 
 #include <cctype>
+#include <charconv>
 #include <cstddef>
-#include <string>
+#include <optional>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 inline std::string_view trim_view(std::string_view value) noexcept {
@@ -16,11 +18,6 @@ inline std::string_view trim_view(std::string_view value) noexcept {
         --last;
     }
     return {first, last};
-}
-
-inline std::string trim_copy(std::string_view value) {
-    const std::string_view trimmed = trim_view(value);
-    return std::string(trimmed);
 }
 
 inline std::vector<std::string_view> split_view_preserving_empty(std::string_view value, char delimiter) {
@@ -36,4 +33,19 @@ inline std::vector<std::string_view> split_view_preserving_empty(std::string_vie
         start = pos + 1;
     }
     return parts;
+}
+
+// The decimal integer that `text` spells, apart from surrounding spaces. A minus sign is accepted, a plus sign is not.
+inline std::optional<int> parse_int(std::string_view text) {
+    int value = 0;
+    text = trim_view(text);
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (result.ec != std::errc() || result.ptr != text.data() + text.size()) return std::nullopt;
+    return value;
+}
+
+// A character of a C identifier. Unlike std::isalnum, this does not depend on the locale.
+constexpr bool is_identifier_character(char character) noexcept {
+    return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'z') ||
+           (character >= 'A' && character <= 'Z') || character == '_';
 }

@@ -6,6 +6,8 @@
 #include <cstddef>
 
 #include <algorithm>
+#include <format>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -188,12 +190,14 @@ Program canonicalize_dag(const ProgramDag &dag, int num_inputs) {
     // A pass is expected to be idempotent; iterating to a fixpoint and failing loudly on a cycle of forms keeps
     // `program_key` trustworthy as an identity even if a future change to the order breaks that property.
     Program current = canonicalize_dag_once(dag, num_inputs);
-    std::set<std::string> seen;
+    std::vector<Program> seen;  // empty unless a pass turns out not to be idempotent
     for (;;) {
-        const std::string before = program_key(current);
-        if (!seen.insert(before).second) throw std::logic_error("program canonicalization did not converge");
+        if (std::ranges::find(seen, current) != seen.end()) {
+            throw std::logic_error("program canonicalization did not converge");
+        }
         Program next = canonicalize_dag_once(to_dag(current, num_inputs), num_inputs);
-        if (program_key(next) == before) return next;
+        if (next == current) return next;
+        seen.push_back(std::move(current));
         current = std::move(next);
     }
 }
@@ -204,14 +208,17 @@ Program canonicalize_program(const Program &program, int num_inputs) {
 
 std::string program_key(const Program &program) {
     std::string key;
+    const auto out = std::back_inserter(key);
     for (const auto &instr : program.instrs) {
-        key += "T:" + std::to_string(instr.op) + "," + std::to_string(instr.s1) + "," + std::to_string(instr.s2);
-        if (instr.op == kOpLut) key += "," + std::to_string(instr.s3) + "," + std::to_string(instr.table);
-        key += ";";
+        if (instr.op == kOpLut) {
+            std::format_to(out, "T:{},{},{},{},{};", instr.op, instr.s1, instr.s2, instr.s3, instr.table);
+        } else {
+            std::format_to(out, "T:{},{},{};", instr.op, instr.s1, instr.s2);
+        }
     }
     key += "O:";
     for (const int output : program.outputs) {
-        key += std::to_string(output) + ",";
+        std::format_to(out, "{},", output);
     }
     return key;
 }

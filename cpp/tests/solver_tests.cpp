@@ -14,10 +14,10 @@ Config xor_config(int instructions) {
     cfg.num_outputs = 1;
     cfg.instructions = instructions;
     cfg.examples = {
-        {{false, false}, {false}},
-        {{false, true}, {true}},
-        {{true, false}, {true}},
-        {{true, true}, {false}},
+        make_example("00", "0"),
+        make_example("01", "1"),
+        make_example("10", "1"),
+        make_example("11", "0"),
     };
     return cfg;
 }
@@ -29,7 +29,7 @@ Config wide_identity_config() {
     cfg.instructions = 0;
     for (std::size_t idx = 0; idx < 130; ++idx) {
         const bool bit = (idx % 2) != 0;
-        cfg.examples.push_back({{bit}, {bit}});
+        cfg.examples.push_back(make_example({bit}, {bit}));
     }
     return cfg;
 }
@@ -119,10 +119,10 @@ TEST_CASE("solver profiles post-processing when enabled") {
     cfg.num_outputs = 1;
     cfg.instructions = 2;
     cfg.examples = {
-        {{false, false}, {false}},
-        {{false, true}, {true}},
-        {{true, false}, {true}},
-        {{true, true}, {false}},
+        make_example("00", "0"),
+        make_example("01", "1"),
+        make_example("10", "1"),
+        make_example("11", "0"),
     };
 
     ProfileData profile;

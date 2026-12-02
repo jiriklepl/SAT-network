@@ -5,6 +5,9 @@
 #include <span>
 #include <vector>
 
+// One bit per example, packed into words of `kMaskWordBits` examples.
+inline constexpr std::size_t kMaskWordBits = 64;
+
 class PackedMask {
 public:
     PackedMask() = default;

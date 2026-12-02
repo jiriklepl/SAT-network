@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <array>
+#include <format>
 #include <functional>
+#include <limits>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -21,7 +23,7 @@
 
 std::span<const PostProcessScoreMetricInfo> post_process_score_metrics() {
     using enum PostProcessScoreMetric;
-    static constexpr std::array<PostProcessScoreMetricInfo, 18> metrics{{
+    static constexpr auto metrics = std::to_array<PostProcessScoreMetricInfo>({
         {ProgramLength, "program-length"},
         {OutputDepth, "output-depth"},
         {MaxOutputDepth, "max-output-depth"},
@@ -40,7 +42,7 @@ std::span<const PostProcessScoreMetricInfo> post_process_score_metrics() {
         {IndependentPairs, "independent-pairs"},
         {Entropy, "entropy"},
         {Random, "random"},
-    }};
+    });
     return metrics;
 }
 
@@ -48,7 +50,7 @@ PostProcessScoreMetric post_process_score_metric_by_name(std::string_view name) 
     for (const PostProcessScoreMetricInfo &info : post_process_score_metrics()) {
         if (info.name == name) return info.metric;
     }
-    throw std::runtime_error("unsupported post-process score metric: " + std::string(name));
+    throw std::runtime_error(std::format("unsupported post-process score metric: {}", name));
 }
 
 std::string_view post_process_score_metric_name(PostProcessScoreMetric metric) {
@@ -95,14 +97,14 @@ double operator_cost(const Program &program) {
     return total;
 }
 
-// A reproducible pseudo-random value in [0, 1) that depends only on the program and the seed.
+// A reproducible pseudo-random value in [0, 1) that depends only on the program and the seed: the top bits of the
+// hash, as many as a double holds exactly.
 double deterministic_random_score(const Program &program, unsigned random_seed) {
-    std::uint64_t hash = static_cast<std::uint64_t>(random_seed) ^ 0x9e3779b97f4a7c15ULL;
-    for (const char ch : program_key(program)) {
-        hash ^= static_cast<unsigned char>(ch);
-        hash *= 1099511628211ULL;
-    }
-    return static_cast<double>(hash >> 11U) / static_cast<double>(std::uint64_t{1} << 53U);
+    constexpr int hash_bits = std::numeric_limits<std::uint64_t>::digits;
+    constexpr int mantissa_bits = std::numeric_limits<double>::digits;
+    const std::uint64_t hash = stable_hash(random_seed, program_key(program));
+    return static_cast<double>(hash >> (hash_bits - mantissa_bits)) /
+           static_cast<double>(std::uint64_t{1} << mantissa_bits);
 }
 
 }  // namespace

@@ -5,11 +5,14 @@
 #include "mask.hpp"
 #include "string_utils.hpp"
 
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 
 #include <algorithm>
+#include <array>
 #include <exception>
+#include <format>
 #include <istream>
 #include <optional>
 #include <ostream>
@@ -31,11 +34,11 @@ const std::vector<LogicOperator> &logic_operators() {
 }
 
 std::string bv_name(const std::string &prefix, int idx) {
-    return prefix + "_" + std::to_string(idx);
+    return std::format("{}_{}", prefix, idx);
 }
 
 std::string output_selector_name(int out_idx) {
-    return "OUT_" + std::to_string(out_idx) + "_idx";
+    return std::format("OUT_{}_idx", out_idx);
 }
 
 int op_rank(int code) {
@@ -65,16 +68,6 @@ const char *op_label(int code) {
     return "?";
 }
 
-const std::vector<const char *> &op_blif_rows(int code) {
-    static const std::vector<const char *> and_rows = {"11 1"};
-    static const std::vector<const char *> xor_rows = {"10 1", "01 1"};
-    static const std::vector<const char *> or_rows = {"10 1", "01 1", "11 1"};
-    if (code == kOpAnd) return and_rows;
-    if (code == kOpXor) return xor_rows;
-    if (code == kOpOr) return or_rows;
-    throw std::runtime_error("Unsupported operation in BLIF output");
-}
-
 bool known_op(int code) {
     const auto &operators = logic_operators();
     return code == kOpLut || std::ranges::any_of(operators, [&](const LogicOperator &op) { return op.code == code; });
@@ -90,6 +83,9 @@ PackedMask apply_operator_mask(int code, const PackedMask &left, const PackedMas
 PackedMask apply_instruction_mask(const Instruction &instr, const PackedMask &first, const PackedMask &second,
                                   const PackedMask &third) {
     if (instr.op != kOpLut) return apply_operator_mask(instr.op, first, second);
+    if (first.width() != second.width() || first.width() != third.width()) {
+        throw std::runtime_error("PackedMask width mismatch");
+    }
     const auto first_words = first.words();
     const auto second_words = second.words();
     const auto third_words = third.words();
@@ -102,42 +98,36 @@ PackedMask apply_instruction_mask(const Instruction &instr, const PackedMask &fi
 
 std::string format_source(int idx, int num_inputs) {
     if (idx == kSourceConstantOne) return "1";
-    if (idx <= num_inputs) return "I" + std::to_string(idx - 1);
-    return "T" + std::to_string(temp_index_from_source(idx, num_inputs));
+    if (idx <= num_inputs) return std::format("I{}", idx - 1);
+    return std::format("T{}", temp_index_from_source(idx, num_inputs));
 }
+
+namespace {
+
+// The index that follows the one-letter prefix of a source, `I3` or `T7`. `limit`, if any, is the first index that
+// is out of range; `kind` names the source in the error messages.
+int parse_source_index(std::string_view token, std::string_view kind, std::optional<int> limit) {
+    const std::optional<int> idx = parse_int(token.substr(1));
+    if (!idx.has_value()) {
+        throw std::runtime_error(std::format("Invalid {} index in source: {}", kind, token));
+    }
+    if (*idx < 0 || (limit.has_value() && *idx >= *limit)) {
+        const auto initial = static_cast<char>(std::toupper(static_cast<unsigned char>(kind.front())));
+        throw std::runtime_error(std::format("{}{} index out of range: {}", initial, kind.substr(1), token));
+    }
+    return *idx;
+}
+
+}  // namespace
 
 int parse_source(std::string_view text, int num_inputs, std::optional<int> max_program_length) {
     const std::string_view tok = trim_view(text);
     if (tok == "1") return kSourceConstantOne;
-    if (tok.starts_with("I")) {
-        std::size_t parsed = 0;
-        const std::string sub(tok.substr(1));
-        int idx = 0;
-        try {
-            idx = std::stoi(sub, &parsed);
-        } catch (const std::exception &) {
-            throw std::runtime_error("Invalid input index in source: " + std::string(tok));
-        }
-        if (parsed != sub.size() || idx < 0 || idx >= num_inputs) {
-            throw std::runtime_error("Input index out of range: " + std::string(tok));
-        }
-        return input_source(idx);
+    if (tok.starts_with('I')) return input_source(parse_source_index(tok, "input", num_inputs));
+    if (tok.starts_with('T')) {
+        return temp_source(parse_source_index(tok, "temporary", max_program_length), num_inputs);
     }
-    if (tok.starts_with("T")) {
-        std::size_t parsed = 0;
-        const std::string sub(tok.substr(1));
-        int idx = 0;
-        try {
-            idx = std::stoi(sub, &parsed);
-        } catch (const std::exception &) {
-            throw std::runtime_error("Invalid temporary index in source: " + std::string(tok));
-        }
-        if (parsed != sub.size() || idx < 0 || (max_program_length.has_value() && idx >= *max_program_length)) {
-            throw std::runtime_error("Temporary index out of range: " + std::string(tok));
-        }
-        return temp_source(idx, num_inputs);
-    }
-    throw std::runtime_error("Unknown source argument: " + std::string(tok));
+    throw std::runtime_error(std::format("Unknown source argument: {}", tok));
 }
 
 std::optional<std::string> validate_program_invariants(const Program &program, int num_inputs, int num_outputs) {
@@ -153,7 +143,7 @@ std::optional<std::string> validate_program_invariants(const Program &program, i
         }
         if (instr.op == kOpLut && (instr.table & ~kLutTableMask) != 0) return "lookup table out of range";
     }
-    const int max_output_source = temp_source(static_cast<int>(program.instrs.size()), num_inputs) - 1;
+    const int max_output_source = source_count(program, num_inputs) - 1;
     for (const int output : program.outputs) {
         if (output < kSourceConstantOne || output > max_output_source) return "output source out of range";
     }
@@ -162,7 +152,7 @@ std::optional<std::string> validate_program_invariants(const Program &program, i
 
 void require_valid_program(const Program &program, int num_inputs, int num_outputs, const std::string &context) {
     if (const std::optional<std::string> error = validate_program_invariants(program, num_inputs, num_outputs)) {
-        throw std::logic_error(context + ": " + *error);
+        throw std::logic_error(std::format("{}: {}", context, *error));
     }
 }
 
@@ -232,13 +222,14 @@ std::vector<PackedMask> evaluate_all_sources(const Program &program, std::span<c
     values.push_back(all_examples_mask);
     values.insert(values.end(), input_masks.begin(), input_masks.end());
     for (const auto &instr : program.instrs) {
-        const PackedMask value =
-            instr.op < 0 ? PackedMask(all_examples_mask.width())
-                         : (apply_instruction_mask(instr, values[static_cast<std::size_t>(instr.s1)],
-                                                   values[static_cast<std::size_t>(instr.s2)],
-                                                   values[static_cast<std::size_t>(instr.s3)]) &
-                            all_examples_mask);
-        values.push_back(value);
+        if (instr.op < 0) {
+            values.emplace_back(all_examples_mask.width());
+            continue;
+        }
+        PackedMask value = evaluate_instruction(
+            instr, [&](int source) -> const PackedMask & { return values[static_cast<std::size_t>(source)]; });
+        value &= all_examples_mask;
+        values.push_back(std::move(value));
     }
     return values;
 }
@@ -254,28 +245,42 @@ std::vector<PackedMask> evaluate_program_masks(const Program &program, std::span
     return outputs;
 }
 
+namespace {
+
+// Calls `visit` for every output with the value that `program` computes for it on `packed`, the expected value and
+// the examples on which the two have to agree, until `visit` returns false.
+template <typename Visit>
+void for_each_output(const Program &program, const PackedExamples &packed, int num_outputs, const Visit &visit) {
+    const std::vector<PackedMask> values =
+        evaluate_all_sources(program, packed.input_masks, all_ones(packed.width));
+    for (std::size_t out_idx = 0; out_idx < static_cast<std::size_t>(num_outputs); ++out_idx) {
+        const PackedMask &actual = values[static_cast<std::size_t>(program.outputs[out_idx])];
+        if (!visit(actual, packed.output_values[out_idx], ~packed.output_dont_care_masks[out_idx])) return;
+    }
+}
+
+}  // namespace
+
 bool verify_program_packed_ok(const Program &program, const PackedExamples &packed, int num_outputs) {
     if (packed.width == 0) return true;
-    const PackedMask full_mask = all_ones(packed.width);
-    const std::vector<PackedMask> actual = evaluate_program_masks(program, packed.input_masks, full_mask);
-    for (int out_idx = 0; out_idx < num_outputs; ++out_idx) {
-        const PackedMask care_mask = full_mask ^ packed.output_dont_care_masks[out_idx];
-        if (!((actual[out_idx] ^ packed.output_values[out_idx]) & care_mask).is_zero()) {
-            return false;
-        }
-    }
-    return true;
+    bool ok = true;
+    for_each_output(program, packed, num_outputs,
+                    [&](const PackedMask &actual, const PackedMask &expected, const PackedMask &care) {
+                        ok = agree_on(actual, expected, care);
+                        return ok;
+                    });
+    return ok;
 }
 
 std::vector<std::size_t> verify_program_packed(const Program &program, const PackedExamples &packed, int num_outputs) {
     if (packed.width == 0) return {};
-    const PackedMask full_mask = all_ones(packed.width);
-    const std::vector<PackedMask> actual = evaluate_program_masks(program, packed.input_masks, full_mask);
     PackedMask mismatch_mask(packed.width);
-    for (int out_idx = 0; out_idx < num_outputs; ++out_idx) {
-        const PackedMask care_mask = full_mask ^ packed.output_dont_care_masks[out_idx];
-        mismatch_mask |= ((actual[out_idx] ^ packed.output_values[out_idx]) & care_mask);
-    }
+    for_each_output(program, packed, num_outputs,
+                    [&](const PackedMask &actual, const PackedMask &expected, PackedMask care) {
+                        care &= actual ^ expected;
+                        mismatch_mask |= care;
+                        return true;
+                    });
     return mismatch_mask.set_bit_indices();
 }
 
@@ -335,7 +340,7 @@ Instruction parse_instruction(std::string_view text, int num_inputs, std::option
     const std::string_view expression = trim_view(text);
     const auto open = expression.find('(');
     if (open == std::string_view::npos || expression.empty() || expression.back() != ')') {
-        throw std::runtime_error("Invalid instruction syntax: " + std::string(expression));
+        throw std::runtime_error(std::format("Invalid instruction syntax: {}", expression));
     }
     const std::string name(trim_view(expression.substr(0, open)));
     const std::vector<std::string_view> arguments =
@@ -344,7 +349,7 @@ Instruction parse_instruction(std::string_view text, int num_inputs, std::option
 
     if (name == "LUT3") {
         if (arguments.size() != kLutOperands + 1) {
-            throw std::runtime_error("LUT3 takes a table and three sources: " + std::string(expression));
+            throw std::runtime_error(std::format("LUT3 takes a table and three sources: {}", expression));
         }
         return {.op = kOpLut,
                 .s1 = source(1),
@@ -353,13 +358,13 @@ Instruction parse_instruction(std::string_view text, int num_inputs, std::option
                 .table = parse_lut_table(arguments[0])};
     }
     if (arguments.size() != 2) {
-        throw std::runtime_error("Invalid instruction syntax: " + std::string(expression));
+        throw std::runtime_error(std::format("Invalid instruction syntax: {}", expression));
     }
     int op = 0;
     try {
         op = op_code_by_label(name);
     } catch (const std::exception &) {
-        throw std::runtime_error("Unknown operation: " + name);
+        throw std::runtime_error(std::format("Unknown operation: {}", name));
     }
     return {.op = op, .s1 = source(0), .s2 = source(1)};
 }
@@ -373,6 +378,12 @@ void emit_program(std::ostream &out, const Program &program, int num_inputs, Lut
     }
 }
 
+namespace {
+
+constexpr std::string_view kOutputPrefix = "OUT";
+
+}  // namespace
+
 Program parse_program(std::istream &in, int num_inputs, int num_outputs) {
     if (num_inputs < 0 || num_outputs < 0) {
         throw std::runtime_error("Program input and output counts must be non-negative");
@@ -385,39 +396,35 @@ Program parse_program(std::istream &in, int num_inputs, int num_outputs) {
         if (line.empty() || line.front() == '#') continue;
         const auto colon = line.find(':');
         if (colon == std::string_view::npos) {
-            throw std::runtime_error("Invalid program line (missing colon): " + std::string(line));
+            throw std::runtime_error(std::format("Invalid program line (missing colon): {}", line));
         }
         const std::string_view lhs = trim_view(line.substr(0, colon));
         const std::string_view rhs = trim_view(line.substr(colon + 1));
-        if (lhs.starts_with("T")) {
-            if (lhs != "T" + std::to_string(program.instrs.size())) {
-                throw std::runtime_error("Instructions must be numbered consecutively: " + std::string(lhs));
+        if (lhs.starts_with('T')) {
+            if (lhs != std::format("T{}", program.instrs.size())) {
+                throw std::runtime_error(std::format("Instructions must be numbered consecutively: {}", lhs));
             }
             program.instrs.push_back(parse_instruction(rhs, num_inputs, static_cast<int>(program.instrs.size())));
-        } else if (lhs.starts_with("OUT")) {
-            const std::string sub(lhs.substr(3));
-            std::size_t parsed = 0;
-            int out_idx = 0;
-            try {
-                out_idx = std::stoi(sub, &parsed);
-            } catch (const std::exception &) {
-                throw std::runtime_error("Invalid output index: " + std::string(lhs));
+        } else if (lhs.starts_with(kOutputPrefix)) {
+            const std::optional<int> out_idx = parse_int(lhs.substr(kOutputPrefix.size()));
+            if (!out_idx.has_value()) {
+                throw std::runtime_error(std::format("Invalid output index: {}", lhs));
             }
-            if (parsed != sub.size() || out_idx < 0 || out_idx >= num_outputs) {
-                throw std::runtime_error("Output index out of range: " + std::string(lhs));
+            if (*out_idx < 0 || *out_idx >= num_outputs) {
+                throw std::runtime_error(std::format("Output index out of range: {}", lhs));
             }
-            auto &output = program.outputs[static_cast<std::size_t>(out_idx)];
+            auto &output = program.outputs[static_cast<std::size_t>(*out_idx)];
             if (output >= 0) {
-                throw std::runtime_error("Duplicate output: " + std::string(lhs));
+                throw std::runtime_error(std::format("Duplicate output: {}", lhs));
             }
             output = parse_source(rhs, num_inputs, static_cast<int>(program.instrs.size()));
         } else {
-            throw std::runtime_error("Unexpected program line prefix: " + std::string(line));
+            throw std::runtime_error(std::format("Unexpected program line prefix: {}", line));
         }
     }
     for (std::size_t idx = 0; idx < program.outputs.size(); ++idx) {
         if (program.outputs[idx] < 0) {
-            throw std::runtime_error("Output OUT" + std::to_string(idx) + " was not defined in program");
+            throw std::runtime_error(std::format("Output OUT{} was not defined in program", idx));
         }
     }
     return program;
@@ -479,21 +486,18 @@ void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs,
     if (num_inputs < 0 || identifier.empty()) {
         throw std::runtime_error("Invalid program input count or C++ identifier");
     }
-    for (const char character : identifier) {
-        if (!((character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
-              (character >= '0' && character <= '9') || character == '_')) {
-            throw std::runtime_error("Invalid C++ identifier: " + std::string(identifier));
-        }
+    if (!std::ranges::all_of(identifier, is_identifier_character)) {
+        throw std::runtime_error(std::format("Invalid C++ identifier: {}", identifier));
     }
 
     const auto source_expression = [num_inputs](int source) {
         if (source == kSourceConstantOne) return std::string("static_cast<Word>(~Word{0})");
-        if (source <= num_inputs) return "inputs[" + std::to_string(source - 1) + "]";
-        return "T" + std::to_string(temp_index_from_source(source, num_inputs));
+        if (source <= num_inputs) return std::format("inputs[{}]", source - 1);
+        return std::format("T{}", temp_index_from_source(source, num_inputs));
     };
     if (const std::optional<std::string> error =
             validate_program_invariants(program, num_inputs, static_cast<int>(program.outputs.size()))) {
-        throw std::runtime_error("Invalid program: " + *error);
+        throw std::runtime_error(std::format("Invalid program: {}", *error));
     }
 
     out << "#pragma once\n\n"
@@ -531,17 +535,49 @@ void emit_program_cpp(std::ostream &out, const Program &program, int num_inputs,
     out << "    }\n};\n}  // namespace stencil_generated\n\n#undef SAT_SYNTH_GENERATED_FN\n";
 }
 
-void emit_program_blif(std::ostream &out, const Program &program, int num_inputs) {
-    out << ".model spec\n";
-    out << ".inputs";
+namespace {
+
+// The BLIF cover of a gate over two different sources: the operand patterns that give one.
+std::span<const char *const> op_blif_rows(int code) {
+    static constexpr std::array and_rows{"11 1"};
+    static constexpr std::array xor_rows{"10 1", "01 1"};
+    static constexpr std::array or_rows{"10 1", "01 1", "11 1"};
+    if (code == kOpAnd) return and_rows;
+    if (code == kOpXor) return xor_rows;
+    if (code == kOpOr) return or_rows;
+    throw std::runtime_error("Unsupported operation in BLIF output");
+}
+
+void emit_blif_header(std::ostream &out, std::string_view model, int num_inputs, std::size_t num_outputs) {
+    out << ".model " << model << "\n.inputs";
     for (int input_idx = 0; input_idx < num_inputs; ++input_idx) {
         out << " I" << input_idx;
     }
     out << "\n.outputs";
-    for (std::size_t out_idx = 0; out_idx < program.outputs.size(); ++out_idx) {
+    for (std::size_t out_idx = 0; out_idx < num_outputs; ++out_idx) {
         out << " OUT" << out_idx;
     }
     out << "\n";
+}
+
+// Whether the BLIF of `program` names the constant one: as the operand of a gate or as an output. Lookup tables
+// absorb their constant operands.
+bool blif_reads_constant(const Program &program) {
+    constexpr auto is_constant = [](int source) { return source == kSourceConstantOne; };
+    constexpr auto is_constant_instr = [=](const Instruction &instr) {
+        return instr.op != kOpLut && instr.s1 != instr.s2 && std::ranges::any_of(operands(instr), is_constant);
+    };
+
+    return std::ranges::any_of(program.outputs, is_constant) ||
+           std::ranges::any_of(program.instrs, is_constant_instr);
+}
+
+}  // namespace
+
+void emit_program_blif(std::ostream &out, const Program &program, int num_inputs) {
+    emit_blif_header(out, "spec", num_inputs, program.outputs.size());
+    // BLIF has no built-in constants, so the net that `format_source` names `1` needs a driver.
+    if (blif_reads_constant(program)) out << ".names " << format_source(kSourceConstantOne, num_inputs) << "\n1\n";
 
     for (std::size_t instr_idx = 0; instr_idx < program.instrs.size(); ++instr_idx) {
         const auto &instr = program.instrs[instr_idx];
@@ -593,16 +629,7 @@ void emit_program_blif(std::ostream &out, const Program &program, int num_inputs
 }
 
 void export_spec_blif(std::ostream &out, std::span<const Example> examples, int num_inputs, int num_outputs) {
-    out << ".model synth_program\n";
-    out << ".inputs";
-    for (int input_idx = 0; input_idx < num_inputs; ++input_idx) {
-        out << " I" << input_idx;
-    }
-    out << "\n.outputs";
-    for (int out_idx = 0; out_idx < num_outputs; ++out_idx) {
-        out << " OUT" << out_idx;
-    }
-    out << "\n";
+    emit_blif_header(out, "synth_program", num_inputs, static_cast<std::size_t>(num_outputs));
 
     for (int out_idx = 0; out_idx < num_outputs; ++out_idx) {
         out << ".names";

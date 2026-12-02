@@ -24,14 +24,24 @@
 
 namespace {
 
-// A reproducible seed that differs between base programs and between their instructions.
-std::uint64_t stable_seed(unsigned base_seed, const std::string &key, std::size_t salt) {
-    std::uint64_t hash = static_cast<std::uint64_t>(base_seed) ^ (salt + 0x9e3779b97f4a7c15ULL);
-    for (const char ch : key) {
-        hash ^= static_cast<unsigned char>(ch);
-        hash *= 1099511628211ULL;
+// The order in which the alternatives for instruction `instr_idx` are tried: reproducible, and different for
+// every base program and every instruction.
+template <typename Alternative>
+void shuffle_alternatives(std::vector<Alternative> &alternatives, const GeneratorContext &context,
+                          std::size_t instr_idx) {
+    std::mt19937_64 rng(stable_hash(context.options.random_seed, context.base_key, instr_idx));
+    std::ranges::shuffle(alternatives, rng);
+}
+
+// The sources that a new definition of `target` may read: those that do not depend on it. The constant comes
+// first.
+std::vector<int> sources_independent_of(const Program &program, int num_inputs, int target) {
+    const std::vector<bool> depends_on_target = transitive_fanout(program, num_inputs, target);
+    std::vector<int> sources;
+    for (int source = 0; source < source_count(program, num_inputs); ++source) {
+        if (!depends_on_target[static_cast<std::size_t>(source)]) sources.push_back(source);
     }
-    return hash;
+    return sources;
 }
 
 // True when `op(left, right)` equals `current` wherever `care` is set.
@@ -46,10 +56,6 @@ bool operator_result_agrees(int op, const PackedMask &left, const PackedMask &ri
         if (((result ^ current_words[idx]) & care_words[idx]) != 0) return false;
     }
     return true;
-}
-
-int source_count(const Program &program, int num_inputs) {
-    return temp_source(static_cast<int>(program.instrs.size()), num_inputs);
 }
 
 // The lookup table over `sources` that equals `current` wherever `care` is set, if `sources` determine `current`
@@ -67,9 +73,8 @@ std::optional<Instruction> lookup_table_for(const std::array<int, kLutOperands> 
     for (std::size_t idx = 0; idx < current_words.size(); ++idx) {
         if (care_words[idx] == 0) continue;
         for (int row = 0; row < kLutRows; ++row) {
-            const std::uint64_t occurs = care_words[idx] & ((row & 4) != 0 ? words[0][idx] : ~words[0][idx]) &
-                                         ((row & 2) != 0 ? words[1][idx] : ~words[1][idx]) &
-                                         ((row & 1) != 0 ? words[2][idx] : ~words[2][idx]);
+            const std::uint64_t occurs =
+                care_words[idx] & lut_row_word(row, words[0][idx], words[1][idx], words[2][idx]);
             if ((occurs & current_words[idx]) != 0) ones |= 1 << row;
             if ((occurs & ~current_words[idx]) != 0) zeros |= 1 << row;
         }
@@ -106,7 +111,6 @@ std::optional<Instruction> lookup_table_for(const std::array<int, kLutOperands> 
 void generate_lookup_table_replacements(GeneratorContext &context, GeneratorRun &run) {
     const Program &base = context.base;
     const int num_inputs = context.num_inputs;
-    const int sources = source_count(base, num_inputs);
     const std::size_t patience = context.options.replace_patience;
     BaseSimulation &simulation = context.simulation;
     const ProgramDag base_dag = to_dag(base, num_inputs);
@@ -114,13 +118,10 @@ void generate_lookup_table_replacements(GeneratorContext &context, GeneratorRun 
     for (std::size_t instr_idx = 0; instr_idx < base.instrs.size() && !run.done(); ++instr_idx) {
         const int target = temp_source(static_cast<int>(instr_idx), num_inputs);
         const Instruction current = normalize_lut(base.instrs[instr_idx]);
-        const std::vector<bool> depends_on_target = transitive_fanout(base, num_inputs, target);
 
-        // Every set of one to three sources, as a lookup table with the constant in its unused slots.
-        std::vector<int> available{kSourceConstantOne};
-        for (int source = 1; source < sources; ++source) {
-            if (!depends_on_target[static_cast<std::size_t>(source)]) available.push_back(source);
-        }
+        // Every set of one to three sources, as a lookup table with the constant (the first of `available`) in
+        // its unused slots.
+        const std::vector<int> available = sources_independent_of(base, num_inputs, target);
         std::vector<std::array<int, kLutOperands>> alternatives;
         for (std::size_t first = 0; first < available.size(); ++first) {
             for (std::size_t second = first == 0 ? 0 : first + 1; second < available.size(); ++second) {
@@ -129,8 +130,7 @@ void generate_lookup_table_replacements(GeneratorContext &context, GeneratorRun 
                 }
             }
         }
-        std::mt19937_64 rng(stable_seed(context.options.random_seed, context.base_key, instr_idx));
-        std::ranges::shuffle(alternatives, rng);
+        shuffle_alternatives(alternatives, context, instr_idx);
 
         std::size_t materialized = 0;
         for (const std::array<int, kLutOperands> &alternative : alternatives) {
@@ -221,7 +221,6 @@ void generate_replacement_candidates(GeneratorContext &context, GeneratorRun &ru
     }
     const Program &base = context.base;
     const int num_inputs = context.num_inputs;
-    const int sources = source_count(base, num_inputs);
     const std::size_t patience = context.options.replace_patience;
     BaseSimulation &simulation = context.simulation;
     const ProgramDag base_dag = to_dag(base, num_inputs);
@@ -229,12 +228,7 @@ void generate_replacement_candidates(GeneratorContext &context, GeneratorRun &ru
     for (std::size_t instr_idx = 0; instr_idx < base.instrs.size() && !run.done(); ++instr_idx) {
         const int target = temp_source(static_cast<int>(instr_idx), num_inputs);
         const Instruction &current = base.instrs[instr_idx];
-        const std::vector<bool> depends_on_target = transitive_fanout(base, num_inputs, target);
-
-        std::vector<int> operands;
-        for (int source = 0; source < sources; ++source) {
-            if (!depends_on_target[static_cast<std::size_t>(source)]) operands.push_back(source);
-        }
+        const std::vector<int> operands = sources_independent_of(base, num_inputs, target);
         // XOR(1, 1) is the only way to spell constant false; no other gate benefits from equal operands.
         std::vector<Instruction> alternatives{{kOpXor, kSourceConstantOne, kSourceConstantOne}};
         for (const LogicOperator &op : logic_operators()) {
@@ -248,8 +242,7 @@ void generate_replacement_candidates(GeneratorContext &context, GeneratorRun &ru
                 }
             }
         }
-        std::mt19937_64 rng(stable_seed(context.options.random_seed, context.base_key, instr_idx));
-        std::ranges::shuffle(alternatives, rng);
+        shuffle_alternatives(alternatives, context, instr_idx);
 
         std::size_t materialized = 0;
         for (const Instruction &alternative : alternatives) {

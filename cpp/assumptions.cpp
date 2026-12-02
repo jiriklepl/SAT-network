@@ -6,6 +6,7 @@
 #include <cstddef>
 
 #include <exception>
+#include <format>
 #include <istream>
 #include <optional>
 #include <stdexcept>
@@ -15,58 +16,46 @@
 
 namespace {
 
-int parse_index(std::string_view kind, std::string_view raw) {
-    if (raw.empty()) {
-        throw std::runtime_error("Invalid " + std::string(kind) + " index in assumption: " + std::string(kind) +
-                                 std::string(raw));
-    }
-    std::size_t parsed = 0;
-    int value = 0;
-    try {
-        value = std::stoi(std::string(raw), &parsed);
-    } catch (const std::exception &) {
-        throw std::runtime_error("Invalid " + std::string(kind) + " index in assumption: " + std::string(kind) +
-                                 std::string(raw));
-    }
-    if (parsed != raw.size()) {
-        throw std::runtime_error("Invalid " + std::string(kind) + " index in assumption: " + std::string(kind) +
-                                 std::string(raw));
-    }
-    return value;
+constexpr std::string_view kInstructionPrefix = "T";
+constexpr std::string_view kOutputPrefix = "OUT";
+
+// The index that follows `prefix` in the left-hand side `lhs` of an assumption, `T3` or `OUT0`.
+int parse_index(std::string_view prefix, std::string_view lhs) {
+    if (const std::optional<int> value = parse_int(lhs.substr(prefix.size()))) return *value;
+    throw std::runtime_error(std::format("Invalid {} index in assumption: {}", prefix, lhs));
 }
 
 std::pair<std::string_view, std::string_view> split_once(std::string_view line, char delimiter,
                                                          std::string_view error) {
     const std::size_t pos = line.find(delimiter);
     if (pos == std::string_view::npos) {
-        throw std::runtime_error(std::string(error) + std::string(line));
+        throw std::runtime_error(std::format("{}{}", error, line));
     }
     return {trim_view(line.substr(0, pos)), trim_view(line.substr(pos + 1))};
 }
 
 InstructionAssumption parse_instruction_assumption(std::string_view lhs, std::string_view rhs,
                                                    const ProgramSpec &spec) {
-    const int instr_idx = parse_index("T", lhs.substr(1));
+    const int instr_idx = parse_index(kInstructionPrefix, lhs);
     if (instr_idx < 0 || instr_idx >= spec.program_length) {
-        throw std::runtime_error("Temporary index out of range in assumption: " + std::string(lhs));
+        throw std::runtime_error(std::format("Temporary index out of range in assumption: {}", lhs));
     }
     Instruction instr;
     try {
         instr = parse_instruction(rhs, spec.num_inputs, spec.program_length);
     } catch (const std::exception &error) {
-        throw std::runtime_error("Invalid instruction assumption " + std::string(lhs) + ": " + error.what());
+        throw std::runtime_error(std::format("Invalid instruction assumption {}: {}", lhs, error.what()));
     }
     if (instr.op == kOpLut && !spec.lut3) {
-        throw std::runtime_error("Lookup-table instructions are not enabled (--lut3): " + std::string(lhs) + ": " +
-                                 std::string(rhs));
+        throw std::runtime_error(std::format("Lookup-table instructions are not enabled (--lut3): {}: {}", lhs, rhs));
     }
     return {.instr_idx = instr_idx, .instr = instr};
 }
 
 OutputAssumption parse_output(std::string_view lhs, std::string_view rhs, const ProgramSpec &spec) {
-    const int out_idx = parse_index("OUT", lhs.substr(3));
+    const int out_idx = parse_index(kOutputPrefix, lhs);
     if (out_idx < 0 || out_idx >= spec.num_outputs) {
-        throw std::runtime_error("Output index out of range in assumption: " + std::string(lhs));
+        throw std::runtime_error(std::format("Output index out of range in assumption: {}", lhs));
     }
     return {.out_idx = out_idx, .source = parse_source(rhs, spec.num_inputs, spec.program_length)};
 }
@@ -83,12 +72,12 @@ Assumptions parse_assumptions(std::istream &input, const ProgramSpec &spec) {
         }
 
         const auto [lhs, rhs] = split_once(line, ':', "Invalid assumption line: ");
-        if (lhs.starts_with("T")) {
+        if (lhs.starts_with(kInstructionPrefix)) {
             assumptions.instructions.push_back(parse_instruction_assumption(lhs, rhs, spec));
-        } else if (lhs.starts_with("OUT")) {
+        } else if (lhs.starts_with(kOutputPrefix)) {
             assumptions.outputs.push_back(parse_output(lhs, rhs, spec));
         } else {
-            throw std::runtime_error("Unknown LHS in assumption: " + std::string(lhs));
+            throw std::runtime_error(std::format("Unknown LHS in assumption: {}", lhs));
         }
     }
     return assumptions;

@@ -1,11 +1,13 @@
 #include "lut_expression.hpp"
 
 #include "program.hpp"
+#include "string_utils.hpp"
 
 #include <cstddef>
 
 #include <array>
 #include <exception>
+#include <format>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -16,23 +18,11 @@ namespace {
 constexpr std::string_view kOperandNames = "abc";
 constexpr std::string_view kBinaryOperators = "&^|";
 
-// The table that copies the operand in `slot`.
-constexpr int operand_table(int slot) noexcept {
-    int table = 0;
-    for (int row = 0; row < kLutRows; ++row) {
-        if ((row & lut_slot_bit(slot)) != 0) table |= 1 << row;
-    }
-    return table;
-}
-static_assert(operand_table(0) == 0xF0 && operand_table(1) == 0xCC && operand_table(2) == 0xAA);
+// The tables of the operands, which the documentation in lut_expression.hpp and the generated C++ spell out.
+static_assert(lut_operand_table(0) == 0xF0 && lut_operand_table(1) == 0xCC && lut_operand_table(2) == 0xAA);
 
 constexpr int apply_binary(char op, int first, int second) noexcept {
     return op == '&' ? first & second : op == '^' ? first ^ second : first | second;
-}
-
-constexpr bool is_word_character(char character) noexcept {
-    return (character >= '0' && character <= '9') || (character >= 'a' && character <= 'z') ||
-           (character >= 'A' && character <= 'Z') || character == '_';
 }
 
 // Recursive descent over
@@ -53,9 +43,8 @@ private:
     static constexpr int kMaxDepth = 64;
 
     [[noreturn]] void fail() const {
-        throw std::runtime_error(
-            "Invalid lookup table (expected 0x00 to 0xff, or an expression of a, b, c with ~ & ^ |): " +
-            std::string(text_));
+        throw std::runtime_error(std::format(
+            "Invalid lookup table (expected 0x00 to 0xff, or an expression of a, b, c with ~ & ^ |): {}", text_));
     }
 
     void skip_spaces() {
@@ -91,11 +80,11 @@ private:
         }
         if (at_end()) fail();
         const std::size_t begin = pos_;
-        while (pos_ < text_.size() && is_word_character(text_[pos_])) ++pos_;
+        while (pos_ < text_.size() && is_identifier_character(text_[pos_])) ++pos_;
         const std::string word(text_.substr(begin, pos_ - begin));
         if (word.size() == 1) {
             if (const std::size_t slot = kOperandNames.find(word.front()); slot != std::string_view::npos) {
-                return operand_table(static_cast<int>(slot));
+                return lut_operand_table(static_cast<int>(slot));
             }
         }
         // A number as C writes it: decimal, or hexadecimal after 0x.
@@ -133,7 +122,7 @@ constexpr std::size_t kTables = std::size_t{1} << kLutRows;
 std::array<std::string, kTables> shortest_expressions() {
     std::array<Expression, kTables> best;
     for (int slot = 0; slot < kLutOperands; ++slot) {
-        best[static_cast<std::size_t>(operand_table(slot))] = {
+        best[static_cast<std::size_t>(lut_operand_table(slot))] = {
             .operators = 0, .text = std::string(1, kOperandNames[static_cast<std::size_t>(slot)])};
     }
     best[kLutTableFalse] = {.operators = 0, .text = "0x00"};
@@ -141,12 +130,14 @@ std::array<std::string, kTables> shortest_expressions() {
 
     // An operand of `op` is put in parentheses unless it is a chain of the same operator; the complement takes
     // them around every two-input operator.
+    constexpr std::size_t parentheses_length = 2;      // "(" and ")"
+    constexpr std::size_t spaced_operator_length = 3;  // " & "
     const auto operand_length = [](const Expression &expression, char op) {
         const bool parentheses = op == '~' ? expression.is_binary() : expression.is_binary() && expression.top != op;
-        return std::pair{expression.text.size() + (parentheses ? 2 : 0), parentheses};
+        return std::pair{expression.text.size() + (parentheses ? parentheses_length : 0), parentheses};
     };
     const auto operand_text = [&](const Expression &expression, char op) {
-        return operand_length(expression, op).second ? "(" + expression.text + ")" : expression.text;
+        return operand_length(expression, op).second ? std::format("({})", expression.text) : expression.text;
     };
 
     // Every expression is built from the best expressions of its parts, so relaxing until nothing changes finds the
@@ -170,15 +161,17 @@ std::array<std::string, kTables> shortest_expressions() {
             // An expression never improves one of its own parts, so `left` and `right` stay what they are in `offer`.
             const Expression &left = best[first];
             offer(~static_cast<int>(first) & kLutTableMask, left.operators, left.complements + 1,
-                  1 + operand_length(left, '~').first, '~', [&] { return "~" + operand_text(left, '~'); });
+                  1 + operand_length(left, '~').first, '~',
+                  [&] { return std::format("~{}", operand_text(left, '~')); });
             for (std::size_t second = 0; second < kTables; ++second) {
                 const Expression &right = best[second];
                 if (!right.known()) continue;
                 for (const char op : kBinaryOperators) {
                     const int table = apply_binary(op, static_cast<int>(first), static_cast<int>(second));
                     offer(table, left.operators + right.operators + 1, left.complements + right.complements,
-                          operand_length(left, op).first + 3 + operand_length(right, op).first, op,
-                          [&] { return operand_text(left, op) + " " + op + " " + operand_text(right, op); });
+                          operand_length(left, op).first + spaced_operator_length + operand_length(right, op).first,
+                          op,
+                          [&] { return std::format("{} {} {}", operand_text(left, op), op, operand_text(right, op)); });
                 }
             }
         }

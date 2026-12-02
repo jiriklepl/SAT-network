@@ -2,6 +2,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <vector>
@@ -95,4 +97,26 @@ TEST_CASE("PackedMask rejects bitwise operations with mismatched widths") {
     REQUIRE_THROWS(operator&(PackedMask(5), PackedMask(6)));
     REQUIRE_THROWS(operator|(PackedMask(5), PackedMask(6)));
     REQUIRE_THROWS(operator^(PackedMask(5), PackedMask(6)));
+}
+
+TEST_CASE("PackedMask slices agree with bit-by-bit copies at every offset") {
+    const unsigned width = 200;
+    PackedMask mask(width);
+    // A fixed pattern without a period that divides the word size.
+    for (std::size_t idx = 0; idx < width; ++idx) {
+        if (idx % 3 == 0 || idx % 7 == 2) mask.set(idx);
+    }
+    for (const std::size_t start : {0U, 1U, 13U, 63U, 64U, 65U, 127U, 128U, 150U, 199U, 200U}) {
+        for (const std::size_t count : {0U, 1U, 63U, 64U, 65U, 100U, 200U, 1000U}) {
+            const PackedMask sliced = mask.slice(start, count);
+            const std::size_t expected_width = std::min<std::size_t>(count, width - start);
+            REQUIRE(sliced.width() == expected_width);
+            PackedMask expected(static_cast<unsigned>(expected_width));
+            for (std::size_t idx = 0; idx < expected_width; ++idx) {
+                if (mask.test(start + idx)) expected.set(idx);
+            }
+            REQUIRE(sliced == expected);
+        }
+    }
+    REQUIRE_THROWS(mask.slice(width + 1, 1));
 }
