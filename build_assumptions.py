@@ -1243,6 +1243,61 @@ def _cyclic_outputs(
     return [builder.or_all(terms) for terms in output_terms]
 
 
+def _fluid_outputs(builder: ProgramBuilder, up: Source, down: Source, left: Source, right: Source) -> List[Source]:
+    # A head-on collision is the only event: one axis carries both of its particles and the other axis none.
+    # It complements all four particles, and without it every particle passes through.
+    axes_differ = builder.xor(up, left)
+    axis_half_full = builder.or_(builder.xor(up, down), builder.xor(left, right))
+    collision = builder.and_(axes_differ, builder.not_(axis_half_full))
+    return [builder.xor(particle, collision) for particle in (up, down, left, right)]
+
+
+def _critters_outputs(builder: ProgramBuilder, cells: Sequence[Source]) -> List[Source]:
+    # The block is two diagonal pairs, (0, 3) and (1, 2); rotating it by 180 degrees swaps the cells of each pair.
+    pairs = [(0, 3), (1, 2)]
+    one_alive = [builder.xor(cells[first], cells[second]) for first, second in pairs]
+    both_alive = [builder.and_(cells[first], cells[second]) for first, second in pairs]
+    # The alive count is 2 * (pairs with both alive) + (pairs with one alive); its bit 1 is set for counts 2 and 3.
+    odd = builder.xor(one_alive[0], one_alive[1])
+    two_or_three = builder.xor(builder.xor(both_alive[0], both_alive[1]), builder.and_(one_alive[0], one_alive[1]))
+    three = builder.and_(two_or_three, odd)
+    two = builder.xor(two_or_three, three)
+    toggle = builder.not_(two)
+
+    change: Dict[int, Source] = {}
+    for pair, differs in zip(pairs, one_alive):
+        # With three alive, a cell takes the value of its partner, which changes it only if the two differ.
+        pair_change = builder.xor(builder.and_(three, differs), toggle)
+        change.update({cell: pair_change for cell in pair})
+    return [builder.xor(cell, change[idx]) for idx, cell in enumerate(cells)]
+
+
+def _traffic_outputs(
+    builder: ProgramBuilder,
+    phase: Source,
+    previous: Sequence[Source],
+    center: Sequence[Source],
+    following: Sequence[Source],
+) -> List[Source]:
+    # A state is two bits, one per kind of car, and never both: the dataset has no row with such a state.
+    # The phase picks the kind that moves in this sub-step; the bit of the other kind is copied.
+    other_phase = builder.not_(phase)
+
+    def moving(state: Sequence[Source]) -> Source:
+        return _mux(builder, phase, state[1], state[0])
+
+    def empty(state: Sequence[Source]) -> Source:
+        return builder.not_(builder.or_(state[0], state[1]))
+
+    leaves = builder.and_(moving(center), empty(following))
+    arrives = builder.and_(empty(center), moving(previous))
+    change = builder.or_(leaves, arrives)
+    return [
+        builder.xor(center[0], builder.and_(other_phase, change)),
+        builder.xor(center[1], builder.and_(phase, change)),
+    ]
+
+
 def _build_ca_circuit(dataset_name: str, num_inputs: int, num_outputs: int) -> Optional[List[str]]:
     builder = ProgramBuilder(num_inputs)
     outputs: Optional[List[Source]] = None
@@ -1301,6 +1356,20 @@ def _build_ca_circuit(dataset_name: str, num_inputs: int, num_outputs: int) -> O
             center_bits=_input_bits(builder, 6, 5),
             successor_has_neighbor=_gt_zero(builder, _compressed_moore_count(builder)),
             state_count=32,
+        )
+    elif dataset_name == "fluid" and (num_inputs, num_outputs) == (16, 4):
+        # Each neighbor contributes the one particle that heads into the cell; inputs are four bits per neighbor.
+        up, down, left, right = (builder.input(4 * cell + bit) for cell, bit in ((1, 0), (0, 1), (3, 2), (2, 3)))
+        outputs = _fluid_outputs(builder, up, down, left, right)
+    elif dataset_name == "critters" and (num_inputs, num_outputs) == (4, 4):
+        outputs = _critters_outputs(builder, _input_bits(builder, 0, 4))
+    elif dataset_name == "traffic" and (num_inputs, num_outputs) == (7, 2):
+        outputs = _traffic_outputs(
+            builder,
+            builder.input(0),
+            _input_bits(builder, 1, 2),
+            _input_bits(builder, 3, 2),
+            _input_bits(builder, 5, 2),
         )
 
     if outputs is None:

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Tests for build_assumptions.py; run with `python3 -m unittest test_build_assumptions`."""
 
+import functools
 import unittest
 
 from build_assumptions import (
@@ -11,6 +12,12 @@ from build_assumptions import (
 )
 
 
+# The builder silently falls back to an exact DNF, which is several times larger, when its circuit for a dataset
+# does not match the examples. These limits make that fallback fail the test.
+_CIRCUIT_SIZE_LIMITS = {"fluid": 10, "critters": 19, "traffic": 18}
+
+
+@functools.lru_cache(maxsize=None)
 def _load_spec_dataset(name: str):
     examples, num_inputs, num_outputs, _, _, _ = build_dataset_from_config(default_dataset_config(name))
     return examples, num_inputs, num_outputs
@@ -107,6 +114,9 @@ class BuildAssumptionsTests(unittest.TestCase):
             "excitable-compressed",
             "cyclic",
             "cyclic-compressed",
+            "fluid",
+            "critters",
+            "traffic",
         ]:
             with self.subTest(name=name):
                 examples, num_inputs, num_outputs = _load_spec_dataset(name)
@@ -118,6 +128,8 @@ class BuildAssumptionsTests(unittest.TestCase):
                     strategy="circuit",
                 )
                 self.assertGreater(required_instructions, 0)
+                if name in _CIRCUIT_SIZE_LIMITS:
+                    self.assertLessEqual(required_instructions, _CIRCUIT_SIZE_LIMITS[name])
                 for ex in examples:
                     self.assertEqual(_eval_assumption_lines(lines, ex["inputs"], num_outputs), ex["outputs"])
 
