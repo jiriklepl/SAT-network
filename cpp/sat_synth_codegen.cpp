@@ -37,6 +37,9 @@ const std::unordered_map<std::string, DatasetInfo> supported_datasets{
     {"excitable-compressed", {.default_states = 8, .minimum_states = 3}},
     {"cyclic", {.default_states = 32, .minimum_states = 2}},
     {"cyclic-compressed", {.default_states = 32, .minimum_states = 2}},
+    {"fluid", {.default_states = 16}},
+    {"critters", {.default_states = 2}},
+    {"traffic", {.default_states = 3}},
 };
 
 }  // namespace

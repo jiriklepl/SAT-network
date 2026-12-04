@@ -306,7 +306,7 @@ cmake --build --preset release --target sat_synth_codegen
 build/release/sat_synth_codegen --dataset gol --program path/to/program.txt --name candidate --output candidate.hpp
 ```
 
-The generator supports Life/GoL, Maze, Brian, Fire, Wire, Excitable, and Cyclic, including their compressed dataset variants. Use `--states N` for parameterized Excitable or Cyclic programs. Verification uses all materialized examples or the symbolic verifier for larger quantified domains. The output preserves AND/XOR/OR gates and can be evaluated on 32- or 64-bit words; the constant `1` means an all-ones word.
+The generator supports Life/GoL, Maze, Brian, Fire, Wire, Excitable, and Cyclic, including their compressed dataset variants, and Fluid, Critters, and Traffic. Use `--states N` for parameterized Excitable or Cyclic programs. Verification uses all materialized examples or the symbolic verifier for larger quantified domains. The output preserves AND/XOR/OR gates and can be evaluated on 32- or 64-bit words; the constant `1` means an all-ones word.
 
 A program with [lookup tables](#three-input-lookup-tables) needs no option here. Each table becomes a call of `lut3<table, Word>`, which the header defines: for CUDA device code it is the `lop3` instruction (two of them for a 64-bit word), and everywhere else a sum of the rows of the table, which is left to the compiler. `--lut3-expressions` spells the tables of the header as above, `lut3<a ^ b ^ c, Word>(...)`, with `a`, `b` and `c` declared as the tables of the operands; the tables themselves do not change.
 
